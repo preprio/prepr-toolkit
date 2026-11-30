@@ -217,8 +217,38 @@ describe('getPreprEnvironmentSegments', () => {
                 _Segments {
                     _id
                     name
+                    api_id
                 }
             }`);
+  });
+
+  it('leaves out folders, which have no api_id, and returns only _id and name', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            data: {
+              _Segments: [
+                { _id: 'folder-1', name: 'Campaigns', api_id: null },
+                { _id: 'seg-1', name: 'VIP', api_id: 'vip' },
+                { _id: 'seg-2', name: 'New Visitor', api_id: 'new-visitor' },
+              ],
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    const segments = await getPreprEnvironmentSegments(
+      'https://graphql.prepr.io/abc123',
+    );
+
+    expect(segments).toEqual([
+      { _id: 'seg-1', name: 'VIP' },
+      { _id: 'seg-2', name: 'New Visitor' },
+    ]);
   });
 
   it('throws PreprError with INVALID_TOKEN when token fails validation', async () => {

@@ -202,6 +202,7 @@ export async function getPreprEnvironmentSegments(
                 _Segments {
                     _id
                     name
+                    api_id
                 }
             }`,
       }),
@@ -217,7 +218,7 @@ export async function getPreprEnvironmentSegments(
 
     const json = await response.json();
 
-    if (!json || !json.data || !json.data._Segments) {
+    if (!json || !json.data || !Array.isArray(json.data._Segments)) {
       throw new PreprError(
         invalidSegmentsResponseMessage(json),
         'INVALID_RESPONSE',
@@ -225,7 +226,14 @@ export async function getPreprEnvironmentSegments(
       );
     }
 
-    return json.data._Segments as PreprSegment[];
+    // `_Segments` also lists the folders segments are grouped in. A folder has
+    // no `api_id` and cannot be selected, so it is left out of the list.
+    const entries = json.data._Segments as Array<
+      PreprSegment & { api_id?: string | null }
+    >;
+    return entries
+      .filter((entry) => entry.api_id !== null)
+      .map(({ _id, name }) => ({ _id, name }));
   } catch (error) {
     if (error instanceof PreprError) {
       throw error;

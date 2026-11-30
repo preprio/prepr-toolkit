@@ -81,6 +81,9 @@ npm install @preprio/toolkit@latest
 - Astro, SvelteKit and Nuxt: `Prepr-*` headers a visitor sends are removed
   from the request, as on Next.js, so they never reach the Prepr API.
 - Nuxt: a `Host` header that is not a valid host no longer fails the request.
+- The segment picker no longer lists the folders segments are grouped in.
+  `getPreprEnvironmentSegments` leaves out `_Segments` entries without an
+  `api_id`.
 - In preview, the visitor id cookie gets `SameSite=None; Secure` like the
   other preview cookies, so the Prepr editor's iframe keeps one visitor id
   instead of creating a new one per page view. Production cookies are
