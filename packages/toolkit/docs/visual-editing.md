@@ -22,15 +22,17 @@ Turn the stripping off with `autoClean: false`:
 createPreprPreview({ props, options: { autoClean: false } });
 ```
 
-Only do this when your app already strips the payload itself — for example by passing every field through `stegaClean` as it renders:
+Only do this when your app already strips the payload itself — for example by passing every field through `stegaClean` as it renders. A cleaned value no longer carries its edit link, so the element showing it is not tagged. Tag it yourself with `previewAttrs`, which `stegaTarget` fills from the value before it is cleaned:
 
 ```typescript
-import { stegaClean } from '@preprio/toolkit';
+import { previewAttrs, stegaClean, stegaTarget } from '@preprio/toolkit';
 
-<h1>{stegaClean(page.title)}</h1>;
+<h1 {...previewAttrs(stegaTarget(page.title), { enabled: preview })}>
+  {stegaClean(page.title)}
+</h1>;
 ```
 
-Click-to-edit is unaffected by this option. Elements are still tagged from the payload, so the overlay, tooltip and edit bridge keep working either way.
+The option itself does not change click-to-edit: text that still carries its payload is tagged either way, so the overlay, tooltip and edit bridge keep working for it.
 
 ## Choosing the element that becomes editable
 
@@ -38,7 +40,7 @@ The element that gets the outline, the tooltip and the click handler is the **pa
 
 Two rules govern the choice:
 
-- A parent that renders no box is skipped. An element hidden with `display: none`, `visibility: hidden`, or the `hidden` attribute cannot be hovered or outlined, so tagging it would produce an element that looks editable to the code and is unreachable to the visitor. Nothing is tagged for it.
+- A parent that renders no box is not tagged while it renders none. An element hidden with `display: none`, `visibility: hidden`, or the `hidden` attribute cannot be hovered or outlined, so tagging it would produce an element that looks editable to the code and is unreachable to the visitor. The toolkit keeps its payload and tags it once it is shown, such as a closed accordion or dropdown that opens. Text that stays hidden never becomes editable.
 - `data-prepr-edit-target` overrides the parent. The closest ancestor carrying it becomes the editable element instead.
 
 That attribute is the supported way to separate _where the payload lives_ from _what the visitor clicks_. It is what makes the hidden-payload pattern work:
@@ -52,7 +54,7 @@ That attribute is the supported way to separate _where the payload lives_ from _
 </article>
 ```
 
-Without the attribute that span is skipped entirely — it renders no box, so there is nothing to click.
+Without the attribute nothing is editable here: the span stays hidden, so there is never anything to click.
 
 It is equally useful when the encoded text sits deep inside markup you do not control, and the natural click target is an ancestor:
 

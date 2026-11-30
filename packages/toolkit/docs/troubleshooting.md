@@ -13,8 +13,9 @@
 ## Click-to-edit not working on some elements
 
 - **Check the token permissions**: "Enable edit mode" must be checked on the token in Prepr.
-- **Check whether the encoded text sits in a hidden element.** The parent of the encoded text node is what becomes editable, and a parent that renders no box (`display: none`, `visibility: hidden`, the `hidden` attribute) is skipped — it cannot be hovered or clicked. Put `data-prepr-edit-target` on the visible ancestor that should be editable instead. See [Choosing the element that becomes editable](./visual-editing.md#choosing-the-element-that-becomes-editable).
-- **Inspect the tagged elements**: `document.querySelectorAll('[data-prepr-encoded]')` in the console lists everything edit mode found. An element you expected to be in that list points at one of the two cases above.
+- **Check whether the encoded text sits in an element that stays hidden.** The parent of the encoded text node is what becomes editable. A parent that renders no box (`display: none`, `visibility: hidden`, the `hidden` attribute) is tagged once it is shown, but text that is never shown cannot be hovered or clicked. Put `data-prepr-edit-target` on the visible ancestor that should be editable instead. See [Choosing the element that becomes editable](./visual-editing.md#choosing-the-element-that-becomes-editable).
+- **Check whether the value is cleaned before it renders.** `stegaClean` removes the edit link along with the invisible characters, so the element showing a cleaned value is not tagged. Add `previewAttrs(stegaTarget(value), { enabled })` to that element, see [Stega auto-cleaning](./visual-editing.md#stega-auto-cleaning). With live preview, clean after `normalizeQuery`, see [Text contains invisible characters](#text-contains-invisible-characters).
+- **Inspect the tagged elements**: `document.querySelectorAll('[data-prepr-encoded]')` in the console lists everything edit mode found. An element you expected to be in that list points at one of the cases above.
 
 ## Headers not working
 
