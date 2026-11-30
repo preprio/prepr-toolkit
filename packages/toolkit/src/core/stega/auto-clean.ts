@@ -140,7 +140,9 @@ export function createStegaAutoClean(
    * of body changes checks it again.
    */
   function cleanTitle(): void {
-    if (!stripText) return;
+    // Runs from a timer too, which can fire after the document is gone (a
+    // test environment torn down, a page being unloaded).
+    if (!stripText || typeof document === 'undefined') return;
     const title = vercelStegaSplit(document.title);
     if (title.encoded) document.title = title.cleaned;
   }
