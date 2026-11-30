@@ -52,6 +52,7 @@ The toolbar sets the segment; your data fetch decides what to do with it. Check 
 ## Build issues
 
 - **Server helpers in client components**: the Next.js helpers read `next/headers` and are server-only. Calling them from a `'use client'` component fails at build time.
+- **Toolbar in a client component**: in a `'use client'` file, import `PreprToolbar` and `PreprTrackingPixel` from `@preprio/toolkit/nextjs/components`. Importing them from `@preprio/toolkit/nextjs` also pulls in the server helpers, and the build fails on `next/headers`.
 - **Missing peer dependencies**: importing `/nextjs` without `next`, `react`, and `react-dom` installed will not resolve. The core and `/astro` entry points have no framework peers.
 
 ## Error handling
