@@ -309,11 +309,12 @@ export function processFrameworkRequest(
   // Seed Prepr-Preview-Mode server-side when it is absent.
   //
   // The toolbar writes this cookie itself, but only as a side effect of a
-  // previewMode *transition*. Inside the editor's cross-site iframe that write
-  // used to be dropped by the browser, so the toolbar remounted as
-  // previewMode:false, the editor's `prepr:initVE` flipped it to true, and the
-  // resulting transition triggered a reload — over and over. Writing it here
-  // means the toolbar mounts already in preview mode and initVE is a no-op.
+  // previewMode *transition*. Inside the editor's cross-site iframe the
+  // browser can drop that write, and the toolbar would then remount as
+  // previewMode:false, the editor's `prepr:initVE` would flip it to true, and
+  // the resulting transition would reload the page — over and over. Writing it
+  // here means the toolbar mounts already in preview mode and initVE is a
+  // no-op.
   if (!isLivePreview && !requestCookies.has(COOKIE_PREVIEW_MODE)) {
     responseCookies.push({
       name: COOKIE_PREVIEW_MODE,

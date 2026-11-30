@@ -183,7 +183,7 @@ function setIfChanged(el: Element, name: string, value: string | null): void {
   }
 }
 
-export function untagAssetImage(img: Element): void {
+function untagAssetImage(img: Element): void {
   for (const name of TAG_ATTRIBUTES) img.removeAttribute(name);
 }
 

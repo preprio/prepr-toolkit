@@ -70,7 +70,7 @@ function resolve(url: string | URL): URL | null {
  * toolbar's segment switch) keep the same content on screen. Non-HTTP
  * schemes (`mailto:`, `tel:`, `javascript:`) never replace the page.
  */
-export function leavesPage(url: URL): boolean {
+function leavesPage(url: URL): boolean {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   const here = window.location;
   return (
