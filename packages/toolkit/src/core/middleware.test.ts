@@ -438,6 +438,38 @@ describe('processPreprRequest', () => {
   describe('hostile input in forwarded values', () => {
     const CRLF = 'a\r\nX-Injected: 1';
 
+    it('does not throw on characters above Latin-1 in a UTM param, with preview off', () => {
+      // `Headers.set` only takes byte strings, so an ordinary `€` in a UTM
+      // tag must not reach it as is.
+      const request = makeRequest('https://example.com/?utm_source=%E2%82%AC');
+      const result = processPreprRequest(request);
+
+      expect(result.requestHeaders.get('Prepr-Context-utm_source')).toBe(
+        '%E2%82%AC',
+      );
+    });
+
+    it('does not throw on characters above Latin-1 in the visitor id cookie or a lone surrogate in a param', () => {
+      const cookie = makeRequest('https://example.com/', {
+        headers: { cookie: '__prepr_uid=%E2%82%AC' },
+      });
+      expect(
+        processPreprRequest(cookie).requestHeaders.get('Prepr-Customer-Id'),
+      ).toBe('%E2%82%AC');
+
+      const surrogate = makeRequest('https://example.com/?utm_term=%ED%A0%80');
+      expect(() => processPreprRequest(surrogate)).not.toThrow();
+    });
+
+    it('keeps Latin-1 characters as they are', () => {
+      const request = makeRequest('https://example.com/?utm_term=caf%C3%A9');
+      expect(
+        processPreprRequest(request).requestHeaders.get(
+          'Prepr-Context-utm_term',
+        ),
+      ).toBe('café');
+    });
+
     it('does not throw on CRLF in any forwarded query param', () => {
       const params = [
         'utm_source',

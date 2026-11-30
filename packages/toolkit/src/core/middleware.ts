@@ -63,14 +63,23 @@ function randomUUID(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+// Stripping control characters is the point of `sanitizeHeaderValue`.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
+// `Headers.set` only accepts byte strings and throws on anything above U+00FF,
+// which an ordinary `€` in a UTM tag is. Such characters are percent-encoded as
+// UTF-8; a lone surrogate has no encoding and is dropped.
+// eslint-disable-next-line no-control-regex
+const ABOVE_LATIN_1 = /[^\u0000-\u00ff]/gu;
+
 /**
  * Make a request-derived value safe to hand to `Headers.set()`.
  *
  * Every value forwarded to the Prepr API comes from the visitor — query params,
  * cookies and inbound headers. The runtime `Headers` (undici under Node,
- * workerd on the edge) rejects CR/LF with a `TypeError` rather than sanitizing,
- * so passing one through took down the whole request with a 500 that any
- * visitor could trigger with a crafted URL.
+ * workerd on the edge) rejects CR/LF and any character above U+00FF with a
+ * `TypeError` rather than sanitizing, so passing one through would take down
+ * the whole request with a 500 that any visitor can trigger with a URL.
  *
  * Control characters are stripped rather than escaped: these are Prepr context
  * values (UTM tags, segment ids, a referrer), and none has a legitimate reason
@@ -83,9 +92,15 @@ function randomUUID(): string {
  * middleware.
  */
 function sanitizeHeaderValue(value: string): string {
-  // Stripping control characters is the entire point of this function.
-  // eslint-disable-next-line no-control-regex
-  const stripped = value.replace(/[\u0000-\u001f\u007f]/g, '');
+  const stripped = value
+    .replace(CONTROL_CHARACTERS, '')
+    .replace(ABOVE_LATIN_1, (char) => {
+      try {
+        return encodeURIComponent(char);
+      } catch {
+        return '';
+      }
+    });
   return stripped.length > MAX_HEADER_VALUE_LENGTH
     ? stripped.slice(0, MAX_HEADER_VALUE_LENGTH)
     : stripped;
@@ -172,6 +187,38 @@ export function processPreprRequest(
   opts?: PreprMiddlewareOptions,
 ): PreprMiddlewareResult {
   return processFrameworkRequest(request, opts);
+}
+
+// For wrappers that write the computed headers back onto the request the
+// framework hands downstream (Astro, SvelteKit). Setting the computed values is
+// not enough: a `Prepr-*` header the client sent and the middleware did not
+// compute would stay on that request and reach the Prepr API. Only the wrappers
+// call this; it is not re-exported from any entry point.
+export function replacePreprHeaders(target: Headers, computed: Headers): void {
+  const inbound: string[] = [];
+  target.forEach((_value, key) => {
+    if (key.toLowerCase().startsWith('prepr-')) inbound.push(key);
+  });
+  for (const key of inbound) target.delete(key);
+  computed.forEach((value, key) => target.set(key, value));
+}
+
+// Adds headers to the response a framework handler returned. Some responses
+// have immutable headers (`Response.redirect`, a proxied `fetch` response), and
+// writing to those throws; they are copied into a new `Response` first. Only
+// the wrappers call this; it is not re-exported from any entry point.
+export function withResponseHeaders(
+  response: Response,
+  write: (headers: Headers) => void,
+): Response {
+  try {
+    write(response.headers);
+    return response;
+  } catch {
+    const copy = new Response(response.body, response);
+    write(copy.headers);
+    return copy;
+  }
 }
 
 // Same as `processPreprRequest`, plus the framework wrapper to report in

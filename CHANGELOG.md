@@ -72,6 +72,15 @@ npm install @preprio/toolkit@latest
 
 ### Fixed
 
+- The middleware no longer fails the request when a query param, cookie or
+  header holds a character above U+00FF, such as `€` in a UTM tag. Such
+  characters are forwarded percent-encoded.
+- Astro and SvelteKit: the middleware sets its cookie on responses with
+  immutable headers, such as `Response.redirect`, instead of failing the
+  request.
+- Astro, SvelteKit and Nuxt: `Prepr-*` headers a visitor sends are removed
+  from the request, as on Next.js, so they never reach the Prepr API.
+- Nuxt: a `Host` header that is not a valid host no longer fails the request.
 - The toolbar's `strictMode` option and `debug` flag apply to live preview in
   every framework, and Nuxt and SvelteKit share the editor origin with the
   toolbar.

@@ -1,6 +1,8 @@
 import {
   processFrameworkRequest,
+  replacePreprHeaders,
   serializeCookie,
+  withResponseHeaders,
   type PreprMiddlewareOptions,
 } from '../core/middleware';
 import {
@@ -53,9 +55,7 @@ export async function onPreprRequest(
 
   // processPreprRequest returns a copy, so fold it back onto the original
   // request — that instance is the only one downstream code will see.
-  requestHeaders.forEach((value, key) => {
-    context.request.headers.set(key, value);
-  });
+  replacePreprHeaders(context.request.headers, requestHeaders);
 
   // In preview, a live-preview re-render carries the editor's unsaved
   // changes; `normalizeQuery` applies them while the page renders.
@@ -69,16 +69,15 @@ export async function onPreprRequest(
 
   const response = await next();
 
-  if (log.length) {
-    // One editor's unsaved changes must never be served to anyone else.
-    response.headers.set('Cache-Control', 'private, no-store');
-  }
-
-  for (const cookie of responseCookies) {
-    response.headers.append('Set-Cookie', serializeCookie(cookie));
-  }
-
-  return response;
+  return withResponseHeaders(response, (headers) => {
+    if (log.length) {
+      // One editor's unsaved changes must never be served to anyone else.
+      headers.set('Cache-Control', 'private, no-store');
+    }
+    for (const cookie of responseCookies) {
+      headers.append('Set-Cookie', serializeCookie(cookie));
+    }
+  });
 }
 
 export {
