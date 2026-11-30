@@ -209,8 +209,8 @@ upgrade. Entries from before `v0.4.0` predate this policy and shipped as minors.
 ### 1.0.0 — no breaking changes
 
 `1.0.0` is `0.4.3` plus live preview, the visual editor and fixes. Nothing was
-removed, renamed or narrowed, and no default changed; upgrading from any `0.4.x` or
-`0.5.0-rc.x` is a version bump. The `PreprEnvironment` and `PreprHeaderName` types are
+removed, renamed or narrowed, and no default changed; upgrading from any `0.4.x`,
+`0.5.0-rc.x` or `1.0.0-rc.x` is a version bump. The `PreprEnvironment` and `PreprHeaderName` types are
 deprecated and stay exported until `2.0.0`. See [`CHANGELOG.md`](./CHANGELOG.md).
 
 ### 0.3.3 — no breaking changes
