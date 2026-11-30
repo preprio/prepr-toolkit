@@ -45,6 +45,14 @@ Preview content carries its edit link as invisible characters inside the text. T
 - **Use `stegaClean`, not a general pattern.** A pattern like `\p{Cf}` also removes soft hyphens, the joiners inside emoji and in scripts like Persian, and text direction marks. `stegaClean` removes the edit link only.
 - **Clean after `normalizeQuery`, not before.** Live preview finds content by `_id` and works without the characters, but click-to-edit reads them. A result cleaned before it reaches `normalizeQuery` loses click-to-edit, also on entries an editor adds before saving.
 
+## Segment picker is empty
+
+The toolbar lists the segments `getToolbarProps` fetched from Prepr. Only "All other users" (or nothing) in the dropdown means that fetch failed, and the server log has a line starting with `[Prepr] Could not load segments for the toolbar`.
+
+- **Check the token permissions**: Prepr only lists segments to access tokens with "Enable edit mode" checked. Without it the log line says the token cannot list segments. Check the option on the token behind your GraphQL URL in **Settings → Access tokens**.
+- **Check the GraphQL URL**: `MISSING_TOKEN` or `INVALID_TOKEN` in the log line means the URL your deployment passes is empty or malformed, often an unset environment variable.
+- **Check that the page renders per request**: a page prerendered at build time keeps the segment list from that build. Render the preview on demand.
+
 ## Segments switch but content does not change
 
 The toolbar sets the segment; your data fetch decides what to do with it. Check that the fetch forwards `getPreprHeaders()` and is not being served from cache — use `cache: 'no-store'`, or Apollo's `fetchPolicy: 'no-cache'`, on personalized queries.
@@ -76,7 +84,7 @@ try {
 
 Codes: `INVALID_TOKEN`, `MISSING_TOKEN`, `HTTP_ERROR`, `FETCH_ERROR`, `INVALID_RESPONSE`, `CONTEXT_ERROR`.
 
-`getToolbarProps` is the exception — it swallows these and returns an empty segment list, so a bad token cannot crash your app.
+`getToolbarProps` is the exception — it swallows these and returns an empty segment list, so a bad token cannot crash your app. It logs one `console.warn` on the server per distinct failure, with the error code and message (never the token).
 
 ## Debug mode
 

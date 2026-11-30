@@ -14,6 +14,7 @@ import {
   getPreprUUIDFromHeaders,
   getToolbarPropsFromHeaders,
   validatePreprToken,
+  __resetSegmentsWarningsForTests,
 } from './server';
 import { VERSION } from '../version';
 
@@ -252,6 +253,30 @@ describe('getPreprEnvironmentSegments', () => {
     ).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
 
+  it('names "Enable edit mode" when the token has no _Segments field', async () => {
+    // Prepr only adds `_Segments` to the schema of tokens with edit mode on;
+    // other tokens answer 200 with a validation error and no data.
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          errors: [
+            { message: 'Cannot query field "_Segments" on type "Query".' },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const error = await getPreprEnvironmentSegments(
+      'https://graphql.prepr.io/abc123',
+    ).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(PreprError);
+    expect(error).toMatchObject({ code: 'INVALID_RESPONSE' });
+    expect((error as PreprError).message).toContain('Enable edit mode');
+  });
+
   it('throws PreprError with FETCH_ERROR when fetch itself rejects', async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error('network down'));
     vi.stubGlobal('fetch', fetchMock);
@@ -265,6 +290,8 @@ describe('getPreprEnvironmentSegments', () => {
 describe('getToolbarPropsFromHeaders', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    __resetSegmentsWarningsForTests();
   });
 
   it('returns activeSegment, activeVariant and data on success', async () => {
@@ -358,5 +385,71 @@ describe('getToolbarPropsFromHeaders', () => {
       segments: [],
       data: [],
     });
+  });
+
+  it('warns on the server when the segments fetch fails, without the token', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            errors: [
+              { message: 'Cannot query field "_Segments" on type "Query".' },
+            ],
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    const props = await getToolbarPropsFromHeaders(
+      makeHeaders({}),
+      'https://graphql.prepr.io/secret-token',
+    );
+
+    expect(props.segments).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String(warn.mock.calls[0][0]);
+    expect(message).toContain('[Prepr]');
+    expect(message).toContain('INVALID_RESPONSE');
+    expect(message).toContain('Enable edit mode');
+    expect(message).not.toContain('secret-token');
+  });
+
+  it('warns once per distinct failure, not on every request', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => new Response('', { status: 500 })),
+    );
+
+    for (let i = 0; i < 3; i++) {
+      await getToolbarPropsFromHeaders(
+        makeHeaders({}),
+        'https://graphql.prepr.io/abc123',
+      );
+    }
+
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not warn when the segments fetch succeeds', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ data: { _Segments: [] } }), {
+          status: 200,
+        }),
+      ),
+    );
+
+    await getToolbarPropsFromHeaders(
+      makeHeaders({}),
+      'https://graphql.prepr.io/abc123',
+    );
+
+    expect(warn).not.toHaveBeenCalled();
   });
 });

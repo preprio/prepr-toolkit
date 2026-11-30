@@ -19,7 +19,7 @@ No CSS to import and no provider to wrap your app in. The toolbar renders in a s
 ## Requirements
 
 - Node.js 18.17 or later
-- A Prepr GraphQL URL: in Prepr, **Settings → Access tokens → GraphQL Preview**. It looks like `https://graphql.prepr.io/{YOUR_ACCESS_TOKEN}`. Check **Enable edit mode** on the token for click-to-edit and live preview.
+- A Prepr GraphQL URL: in Prepr, **Settings → Access tokens → GraphQL Preview**. It looks like `https://graphql.prepr.io/{YOUR_ACCESS_TOKEN}`. Check **Enable edit mode** on the token: the segment picker, click-to-edit and live preview all need it.
 
 | Framework            | Supported versions                                  | Live preview while typing |
 | -------------------- | --------------------------------------------------- | ------------------------- |

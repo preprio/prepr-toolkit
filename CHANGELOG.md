@@ -5,6 +5,17 @@ All notable changes to `@preprio/toolkit`. The format follows
 [semantic versioning](https://semver.org/). Releases before 1.0.0 are listed on the
 [GitHub releases page](https://github.com/preprio/prepr-toolkit/releases).
 
+## Unreleased
+
+### Changed
+
+- `getToolbarProps` logs a server-side `console.warn` when it cannot load
+  the segments, once per distinct failure. It still returns an empty list and
+  never throws. The warning names the error code and never includes the token.
+- `getPreprEnvironmentSegments` names "Enable edit mode" in its
+  `INVALID_RESPONSE` error when the access token cannot list segments. Prepr
+  only exposes segments to tokens with that option checked.
+
 ## 1.0.0-rc.8
 
 ### Added
