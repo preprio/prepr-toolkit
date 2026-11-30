@@ -13,6 +13,9 @@ const COMPLETE_DOCUMENT = /<\/html>\s*$/i;
 // renders run one at a time, so a second pause here only delays the preview.
 const SYNC_DEBOUNCE_MS = 0;
 
+// Floor for how long changes may wait while an editor keeps typing.
+const MIN_SYNC_MAX_WAIT_MS = 600;
+
 /** Options of `startHtmlLivePreview`. */
 export interface HtmlLivePreviewOptions {
   /**
@@ -27,7 +30,9 @@ export interface HtmlLivePreviewOptions {
    * requested with the unsaved changes. Default 0: the page is requested as
    * soon as the editor sends a change, which it does after a pause of its
    * own. Requests run one at a time either way; raise this when a render is
-   * expensive, to have fewer of them.
+   * expensive, to have fewer of them. While typing continues, the page is
+   * still requested at least every four times this value (600 ms at the
+   * least), so the preview never stalls until a pause.
    */
   syncDebounceMs?: number;
 }
@@ -67,6 +72,9 @@ export function startHtmlLivePreview(
     options.syncDebounceMs >= 0
       ? options.syncDebounceMs
       : SYNC_DEBOUNCE_MS;
+  // Longest a change waits for typing to pause before the page is requested.
+  const maxWaitMs = Math.max(debounceMs * 4, MIN_SYNC_MAX_WAIT_MS);
+  let waitingSince: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight = false;
   let pending: LivePatch[] | null = null;
@@ -111,11 +119,19 @@ export function startHtmlLivePreview(
 
   const schedule = (log: LivePatch[]): void => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = null;
-      if (inFlight) pending = log;
-      else void render(log);
-    }, debounceMs);
+    // Without a cap, an editor who keeps typing faster than the debounce
+    // sees nothing until they stop.
+    waitingSince ??= Date.now();
+    const left = waitingSince + maxWaitMs - Date.now();
+    timer = setTimeout(
+      () => {
+        timer = null;
+        waitingSince = null;
+        if (inFlight) pending = log;
+        else void render(log);
+      },
+      Math.max(0, Math.min(debounceMs, left)),
+    );
   };
 
   const offLog = store.onLogChange((log) => {

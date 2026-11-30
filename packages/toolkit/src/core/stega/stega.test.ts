@@ -357,6 +357,25 @@ describe('createStegaAutoClean document.title', () => {
     expect(document.title).toBe('Homepage');
     autoClean.stop();
   });
+
+  it('strips a title set later by client-side navigation', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+    document.body.innerHTML = '<main id="main"></main>';
+    document.title = 'Homepage';
+
+    const autoClean = createStegaAutoClean();
+    autoClean.start();
+
+    // A router swaps the page content and sets the new page's title.
+    const heading = document.createElement('h1');
+    heading.textContent = encode('Pricing');
+    document.getElementById('main')!.appendChild(heading);
+    document.title = encode('Pricing');
+
+    await vi.waitFor(() => expect(heading.textContent).toBe('Pricing'));
+    expect(document.title).toBe('Pricing');
+    autoClean.stop();
+  });
 });
 
 describe('stega auto-clean reveals hidden content', () => {
@@ -456,6 +475,41 @@ describe('stega auto-clean reveals hidden content', () => {
       expect(item.hasAttribute('data-prepr-encoded')).toBe(true),
     );
 
+    autoClean.stop();
+  });
+});
+
+describe('stega auto-clean hidden-node retries', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
+  });
+
+  it('checks hidden nodes at most once per frame while styles keep changing', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+
+    document.body.innerHTML = `<div id="anim"></div><a id="item">${encode('Pricing')}</a>`;
+    const item = document.getElementById('item')!;
+    const rects = vi
+      .spyOn(item, 'getClientRects')
+      .mockReturnValue([] as unknown as DOMRectList);
+
+    const autoClean = createStegaAutoClean();
+    autoClean.start();
+    rects.mockClear();
+
+    // An animation toggling a class on every tick: each toggle is its own
+    // mutation batch with no text in it.
+    const anim = document.getElementById('anim')!;
+    for (let i = 0; i < 10; i++) {
+      anim.className = `step-${i}`;
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await nextFrame();
+
+    expect(rects.mock.calls.length).toBeGreaterThan(0);
+    expect(rects.mock.calls.length).toBeLessThanOrEqual(2);
     autoClean.stop();
   });
 });

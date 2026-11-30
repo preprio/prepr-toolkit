@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 
 import { ENCODED_SELECTOR } from '../core/constants';
 import type { LiveFetcher, LiveStore } from '../core/live-preview';
@@ -77,6 +77,7 @@ const starter = createLiveStarter({
   onStart: (store) => watchClientRenders(store),
   onReset() {
     recovering = false;
+    refreshUnsupported = false;
   },
 });
 
@@ -94,6 +95,13 @@ export function initLivePreview(config: LivePreviewConfig = {}): void {
   });
 }
 
+// A layout effect registers new data before the browser paints, so a route
+// that re-renders with new data never shows it without the unsaved changes
+// for a frame. On the server, where layout effects do not run, a plain effect
+// avoids React's warning about them.
+const useRegistrationEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect;
+
 /**
  * Register a query result for live preview. Field changes re-render
  * instantly; saves refetch `{ query, variables }` when given. A passthrough
@@ -101,17 +109,19 @@ export function initLivePreview(config: LivePreviewConfig = {}): void {
  * select `_id` on every level that should update.
  */
 export function useLive<T>(data: T, opts?: UseLiveOptions): T {
-  const [live, setLive] = useState<T>(data);
+  // Keyed by the data it was derived from: a snapshot of earlier data is
+  // never returned for new data, also while live preview has not started.
+  const [live, setLive] = useState(() => ({ source: data, value: data }));
 
-  useEffect(() => {
+  useRegistrationEffect(() => {
     if (!isFramed()) return;
     let unregister: (() => void) | null = null;
     const stopWaiting = starter.whenLive((started) => {
       const registration = started.register(data, opts);
-      setLive(registration.getSnapshot() as T);
-      const unsubscribe = registration.subscribe(() =>
-        setLive(registration.getSnapshot() as T),
-      );
+      const update = () =>
+        setLive({ source: data, value: registration.getSnapshot() as T });
+      update();
+      const unsubscribe = registration.subscribe(update);
       unregister = () => {
         unsubscribe();
         registration.unregister();
@@ -122,10 +132,9 @@ export function useLive<T>(data: T, opts?: UseLiveOptions): T {
       unregister?.();
     };
     // opts changes identity every render but is only read at registration.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data]);
 
-  return isFramed() ? live : data;
+  return isFramed() && live.source === data ? live.value : data;
 }
 
 /**
@@ -196,10 +205,13 @@ function showsPreprContent(): boolean {
 
 /** Calls `onBreak` once the page loses its Prepr content; returns a stop. */
 function watchUntilSettled(onBreak: () => void): () => void {
+  // A page without Prepr content after the editor followed a link is a
+  // different page, not a broken render.
+  const pathname = window.location.pathname;
   const interval = setInterval(() => {
     if (showsPreprContent()) return;
     clearInterval(interval);
-    onBreak();
+    if (window.location.pathname === pathname) onBreak();
   }, RENDER_POLL_MS);
   return () => clearInterval(interval);
 }
@@ -244,6 +256,10 @@ const CLIENT_RENDER_MS = 300;
 
 let recovering = false;
 
+// Set once the server answers that its Next.js version cannot re-render with
+// unsaved changes; it stays that way for the life of the page.
+let refreshUnsupported = false;
+
 /** Sets the changes since the last good render aside and reloads the frame. */
 function recoverFrom(log: LivePatch[], lastGood: LivePatch[]): void {
   if (recovering) return;
@@ -262,8 +278,13 @@ function recoverFrom(log: LivePatch[], lastGood: LivePatch[]): void {
  */
 function watchClientRenders(watched: LiveStore): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let watching: LivePatch[] = [];
   let lastGood: LivePatch[] = [];
   watched.onLogChange((log) => {
+    // The previous change rendered and the page still shows Prepr content:
+    // it counts as good even though its window is cut short, so a break
+    // during continuous typing sets aside only the changes after it.
+    if (timer && showsPreprContent()) lastGood = watching;
     if (timer) clearTimeout(timer);
     timer = null;
     if (!log.length) {
@@ -272,10 +293,15 @@ function watchClientRenders(watched: LiveStore): void {
       return;
     }
     if (!showsPreprContent()) return;
+    watching = log;
+    // A page without Prepr content after the editor followed a link is a
+    // different page, not a broken render.
+    const pathname = window.location.pathname;
     timer = setTimeout(() => {
       timer = null;
       if (showsPreprContent()) lastGood = log;
-      else recoverFrom(log, lastGood);
+      else if (window.location.pathname === pathname)
+        recoverFrom(log, lastGood);
     }, CLIENT_RENDER_MS);
   });
 }
@@ -300,62 +326,101 @@ function createLogSync(debounceMs: number) {
   let inFlight = false;
   let pending: LivePatch[] | null = null;
   let cancelled = false;
+  // Bumped on cancel, so a render that answers afterwards is not watched.
+  let generation = 0;
   let lastGood: LivePatch[] = [];
-  // Ends the watch over the previous render, which is still landing.
-  let stopSettling: (() => void) | null = null;
+  // Ends the watch over the render that is still in flight.
+  let stopInFlight: (() => void) | null = null;
+  // Ends the watch over the previous render, which is still landing; `good`
+  // says whether it came back unbroken.
+  let endSettling: ((good: boolean) => void) | null = null;
+  let settlingWatched = false;
+
+  const stopAll = (): void => {
+    stopInFlight?.();
+    stopInFlight = null;
+    endSettling?.(false);
+  };
 
   const send = async (incoming: LivePatch[]): Promise<void> => {
+    if (refreshUnsupported) return;
     const skipped = new Set(quarantined());
     const log = skipped.size
       ? incoming.filter((patch) => !skipped.has(patchKey(patch)))
       : incoming;
     if (!log.length) return;
     inFlight = true;
+    const sentIn = generation;
     // A render that is still landing may have broken the page since its last
     // check, so its watch carries over instead of starting from what shows.
-    const watch = stopSettling !== null || showsPreprContent();
-    stopSettling?.();
+    const shows = showsPreprContent();
+    const watch = (endSettling !== null && settlingWatched) || shows;
+    // It answered and the page still shows Prepr content: it counts as good
+    // even though its window is cut short, so a break during continuous
+    // typing sets aside only the changes after it.
+    endSettling?.(shows);
     // Watched on a timer rather than after the action: when an error page
     // replaces the layout mid-render, the action's promise never settles.
     const stopWatching = watch
       ? watchUntilSettled(() => recoverFrom(log, lastGood))
       : () => {};
+    stopInFlight = stopWatching;
     let failed = false;
+    let supported = true;
     try {
-      await syncPreprLiveLog(log);
+      supported = (await syncPreprLiveLog(log)) !== false;
     } catch (error) {
       failed = true;
       debug.log('sending unsaved changes failed', error as object);
     }
     inFlight = false;
-    if (recovering) {
-      stopWatching();
-      return;
+    if (sentIn === generation) {
+      stopInFlight = null;
+      watchSettling(log, watch, failed, supported, stopWatching);
     }
-    // Streamed parts of the render land after the action answers. The watch
-    // stays on for them without holding back the next log; a log only counts
-    // as good once its render went unbroken for the whole window.
-    const settle = setTimeout(() => {
-      stopSettling = null;
-      stopWatching();
-      if (!failed && !recovering) lastGood = log;
-    }, RENDER_SETTLE_MS);
-    stopSettling = watch
-      ? () => {
-          clearTimeout(settle);
-          stopWatching();
-          stopSettling = null;
-        }
-      : null;
-    if (pending && !cancelled) {
+    if (pending && !cancelled && !recovering && !refreshUnsupported) {
       const next = pending;
       pending = null;
       void send(next);
     }
   };
 
+  const watchSettling = (
+    log: LivePatch[],
+    watch: boolean,
+    failed: boolean,
+    supported: boolean,
+    stopWatching: () => void,
+  ): void => {
+    if (!supported) {
+      // Next.js before 16 cannot re-render a route from an action; the page
+      // updates on save only, so nothing is sent or watched from here on.
+      debug.log('this Next.js version cannot re-render with unsaved changes');
+      refreshUnsupported = true;
+      stopWatching();
+      return;
+    }
+    if (recovering) {
+      stopWatching();
+      return;
+    }
+    // Streamed parts of the render land after the action answers. The watch
+    // stays on for them without holding back the next log.
+    const settle = setTimeout(() => end(true), RENDER_SETTLE_MS);
+    const end = (good: boolean): void => {
+      clearTimeout(settle);
+      stopWatching();
+      endSettling = null;
+      settlingWatched = false;
+      if (good && !failed && !recovering) lastGood = log;
+    };
+    endSettling = end;
+    settlingWatched = watch;
+  };
+
   return {
     schedule(log: LivePatch[]): void {
+      if (refreshUnsupported) return;
       cancelled = false;
       if (timer) clearTimeout(timer);
       // Without a cap, an editor who keeps typing faster than the debounce
@@ -372,12 +437,18 @@ function createLogSync(debounceMs: number) {
         Math.max(0, Math.min(debounceMs, left)),
       );
     },
+    /**
+     * Drops what waits to be sent and stops watching renders, so nothing
+     * reloads the frame after the route changed or the component unmounted.
+     */
     cancel(): void {
       cancelled = true;
+      generation++;
       pending = null;
       waitingSince = null;
       if (timer) clearTimeout(timer);
       timer = null;
+      stopAll();
     },
     /** After a save: the stored content is what renders now. */
     reset(): void {

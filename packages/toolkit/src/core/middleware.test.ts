@@ -71,6 +71,55 @@ describe('processPreprRequest', () => {
         result.responseCookies.find((c) => c.name === '__prepr_uid'),
       ).toBeUndefined();
     });
+
+    // Inside the Prepr editor's cross-site iframe a cookie without
+    // `SameSite=None; Secure` is dropped, so every preview request would mint
+    // a new visitor id and create a new customer profile.
+    it('writes __prepr_uid with SameSite=None; Secure on a preview request', () => {
+      const request = makeRequest('https://example.com/');
+      const result = processPreprRequest(request, { preview: true });
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie?.sameSite).toBe('None');
+      expect(uidCookie?.secure).toBe(true);
+    });
+
+    it('writes __prepr_uid with SameSite=None; Secure in the live preview iframe', () => {
+      const request = makeRequest('https://example.com/?prepr_hide_bar=true');
+      const result = processPreprRequest(request, { preview: true });
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie?.sameSite).toBe('None');
+      expect(uidCookie?.secure).toBe(true);
+    });
+
+    it('writes __prepr_uid without cross-site attributes outside preview', () => {
+      const request = makeRequest('https://example.com/');
+      const result = processPreprRequest(request);
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie).toBeDefined();
+      expect(uidCookie?.sameSite).toBeUndefined();
+      expect(uidCookie?.secure).toBeUndefined();
+    });
+
+    it('writes __prepr_uid attribute-free on a preview request over plain HTTP', () => {
+      const request = makeRequest('http://localhost:3000/');
+      const result = processPreprRequest(request, { preview: true });
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie).toBeDefined();
+      expect(uidCookie?.sameSite).toBeUndefined();
+      expect(uidCookie?.secure).toBeUndefined();
+    });
   });
 
   describe('UTM params', () => {
@@ -281,6 +330,21 @@ describe('processPreprRequest', () => {
       const request = makeRequest(
         'http://internal:3000/?prepr_preview_segment=vip',
         { headers: { 'x-forwarded-proto': 'https, http' } },
+      );
+      const result = processPreprRequest(request, { preview: true });
+
+      const cookie = result.responseCookies.find(
+        (c) => c.name === 'Prepr-Segments',
+      );
+      expect(cookie?.sameSite).toBe('None');
+      expect(cookie?.secure).toBe(true);
+    });
+
+    it('reads x-forwarded-proto case-insensitively', () => {
+      // Header values are not normalized, and some proxies send `HTTPS`.
+      const request = makeRequest(
+        'http://internal:3000/?prepr_preview_segment=vip',
+        { headers: { 'x-forwarded-proto': 'HTTPS' } },
       );
       const result = processPreprRequest(request, { preview: true });
 

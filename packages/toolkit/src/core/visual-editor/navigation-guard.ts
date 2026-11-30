@@ -65,6 +65,26 @@ function resolve(url: string | URL): URL | null {
 }
 
 /**
+ * Whether a link or form `target` loads the result over the current page.
+ * `_top` and `_parent` count: inside the editor frame they replace the
+ * editor itself, which leaves the edited page just as surely. Any other
+ * named target opens a separate browsing context.
+ */
+function replacesPage(target: string | null): boolean {
+  if (!target) return true;
+  const name = target.toLowerCase();
+  return name === '_self' || name === '_top' || name === '_parent';
+}
+
+/**
+ * How long a navigation let through with `permit` or `allow` stays
+ * permitted. The navigation itself starts within the same task; the window
+ * only has to outlast it, not keep that URL open for the rest of the
+ * session.
+ */
+const PERMIT_MS = 1000;
+
+/**
  * Whether going to `url` loads a different page in this frame. The page is
  * its origin and path: query and hash changes (filters, pagination, the
  * toolbar's segment switch) keep the same content on screen. Non-HTTP
@@ -80,15 +100,15 @@ function leavesPage(url: URL): boolean {
 }
 
 /**
- * The URL a click on `target` would load in this frame, or null when it
- * stays on the page. In-page anchors, new-tab links and downloads are null.
+ * The URL a click on `target` would load over the current page, or null
+ * when it stays on the page. In-page anchors, new-tab links and downloads
+ * are null.
  */
 export function leavingLinkHref(target: EventTarget | null): string | null {
   if (!(target instanceof Element)) return null;
   const link = target.closest('a[href]');
   if (!link || link.hasAttribute('download')) return null;
-  const linkTarget = link.getAttribute('target');
-  if (linkTarget && linkTarget !== '_self') return null;
+  if (!replacesPage(link.getAttribute('target'))) return null;
   const href = link.getAttribute('href') ?? '';
   if (href.startsWith('#')) return null;
   const url = resolve(href);
@@ -115,7 +135,7 @@ function submissionUrl(
   ).toLowerCase();
   if (method === 'dialog') return null;
   const target = submitterAttr(submitter, 'formtarget') ?? form.target;
-  if (target && target !== '_self') return null;
+  if (!replacesPage(target)) return null;
   const url = resolve(
     submitterAttr(submitter, 'formaction') ?? (form.action || location.href),
   );
@@ -161,6 +181,7 @@ export function createNavigationGuard(
 ): NavigationGuard {
   let active = false;
   let permitted: string | null = null;
+  let permittedUntil = 0;
   let pendingForm: {
     form: HTMLFormElement;
     submitter: Submitter | null;
@@ -169,7 +190,13 @@ export function createNavigationGuard(
   let originalPush: History['pushState'] | null = null;
   let guardedPush: History['pushState'] | null = null;
 
-  const isPermitted = (url: URL): boolean => permitted === url.href;
+  const isPermitted = (url: URL): boolean =>
+    permitted === url.href && Date.now() < permittedUntil;
+
+  const setPermitted = (href: string | null): void => {
+    permitted = href;
+    permittedUntil = Date.now() + PERMIT_MS;
+  };
 
   const guarding = (): boolean => active && opts.showsEditedContent();
 
@@ -261,13 +288,14 @@ export function createNavigationGuard(
       window.removeEventListener('submit', onSubmit);
       navigation()?.removeEventListener('navigate', onNavigate);
       pendingForm = null;
+      permitted = null;
     },
     isActive: guarding,
     block(href: string): void {
       report(href);
     },
     permit(href: string): void {
-      permitted = resolve(href)?.href ?? null;
+      setPermitted(resolve(href)?.href ?? null);
     },
     allow(href: string): void {
       const url = resolve(href);
@@ -275,7 +303,7 @@ export function createNavigationGuard(
         debug.warn('ignored navigation to unsupported URL');
         return;
       }
-      permitted = url.href;
+      setPermitted(url.href);
       const form = pendingForm;
       pendingForm = null;
       if (form && form.href === url.href && form.form.isConnected) {

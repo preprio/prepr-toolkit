@@ -8,7 +8,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const jar = new Map<string, { value: string; options: unknown }>();
 const refresh = vi.fn();
-vi.mock('next/cache', () => ({ refresh }));
+// Next.js 13–15 have no `refresh` in `next/cache`.
+let hasRefresh = true;
+vi.mock('next/cache', () => ({
+  get refresh() {
+    return hasRefresh ? refresh : undefined;
+  },
+}));
 vi.mock('next/headers', () => ({
   cookies: async () => ({
     get: (name: string) => {
@@ -108,6 +114,34 @@ describe('syncPreprLiveLog + normalizeQuery', () => {
     // The token was issued but no render read it; a plain GET replays it.
     requestHeaders = new Headers();
     expect(await normalizeQuery(QUERY, data, { enabled: true })).toBe(data);
+  });
+
+  it('reports that it cannot re-render on a Next.js version without refresh', async () => {
+    hasRefresh = false;
+    try {
+      expect(
+        await syncPreprLiveLog([
+          { type: 'field', itemId: 'p', field: 'title', value: 'New' },
+        ]),
+      ).toBe(false);
+      expect(jar.size).toBe(0);
+    } finally {
+      hasRefresh = true;
+    }
+    expect(
+      await syncPreprLiveLog([
+        { type: 'field', itemId: 'p', field: 'title', value: 'New' },
+      ]),
+    ).not.toBe(false);
+  });
+
+  it('never reports a hostile log as unsupported, nor throws on one', async () => {
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    for (const log of ['nope', null, loop, [loop], [{ type: 'field' }]]) {
+      await expect(syncPreprLiveLog(log)).resolves.not.toBe(false);
+    }
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it('does nothing for an empty or malformed log', async () => {

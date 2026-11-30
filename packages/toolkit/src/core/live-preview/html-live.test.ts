@@ -58,6 +58,39 @@ describe('startHtmlLivePreview', () => {
     expect(document.body.innerHTML).toBe('<h1>Changed</h1>');
   });
 
+  it('still re-renders while an editor keeps typing without a pause', async () => {
+    live.stop();
+    live = startHtmlLivePreview({ syncDebounceMs: 150 });
+    post({ event: 'prepr:initVE' });
+    // A key every 100 ms never leaves the 150 ms pause the debounce waits for.
+    for (let i = 1; i <= 7; i++) {
+      post({
+        event: 'prepr:fieldChange',
+        itemId: 'p',
+        field: 'title',
+        value: 'a'.repeat(i),
+      });
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the syncDebounceMs it is given once typing pauses', async () => {
+    live.stop();
+    live = startHtmlLivePreview({ syncDebounceMs: 150 });
+    post({ event: 'prepr:initVE' });
+    for (const value of ['a', 'ab', 'abc']) {
+      post({ event: 'prepr:fieldChange', itemId: 'p', field: 'title', value });
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).log[0].value).toBe(
+      'abc',
+    );
+  });
+
   it('keeps the page when the re-render arrives cut off', async () => {
     fetchMock.mockResolvedValue(
       new Response('<html><body><nav>Menu</nav><main><h1>Hal', {

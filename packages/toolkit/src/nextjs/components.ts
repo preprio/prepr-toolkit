@@ -44,7 +44,15 @@ export function PreprToolbar({
       props,
       options,
       navigation: {
-        navigate: (url) => router.push(url),
+        // The toolbar changes segment, variant and preview mode through
+        // cookies and query params, and expects every navigation to render
+        // the whole page again. A soft push only re-renders the segments
+        // below the changed route, so layouts would keep data fetched with
+        // the previous state; the refresh refetches them without a full load.
+        navigate: (url) => {
+          router.push(url);
+          router.refresh();
+        },
         currentPath: () => pathnameRef.current + window.location.search,
       },
     });

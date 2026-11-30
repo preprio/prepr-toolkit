@@ -436,6 +436,22 @@ describe('createVisualEditor', () => {
     expect(box('selected').textContent).toBe('Content');
   });
 
+  it('reports no list item for a field that is itself a list item', () => {
+    const list = document.createElement('ul');
+    document.body.appendChild(list);
+    list.appendChild(tagged('tags.0', 'li'));
+    const second = list.appendChild(tagged('tags.1', 'li'));
+    editor.start();
+
+    second.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
+
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    expect(onEdit.mock.calls[0][0]).toMatchObject({ field: 'tags.1' });
+    expect(onEdit.mock.calls[0][0]).not.toHaveProperty('block');
+  });
+
   it('focusField with a block selects that list item', async () => {
     const entry = tagged('content.2', 'div');
     entry.innerHTML =

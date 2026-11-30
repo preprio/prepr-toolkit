@@ -81,6 +81,16 @@ npm install @preprio/toolkit@latest
 - Astro, SvelteKit and Nuxt: `Prepr-*` headers a visitor sends are removed
   from the request, as on Next.js, so they never reach the Prepr API.
 - Nuxt: a `Host` header that is not a valid host no longer fails the request.
+- In preview, the visitor id cookie gets `SameSite=None; Secure` like the
+  other preview cookies, so the Prepr editor's iframe keeps one visitor id
+  instead of creating a new one per page view. Production cookies are
+  unchanged.
+- `x-forwarded-proto` is read case-insensitively.
+- Next.js: a segment, variant or preview switch in the toolbar also refreshes
+  shared layouts, not only the page.
+- Stega auto-cleaning also cleans a document title set later by client-side
+  navigation, and checks hidden text at most once per frame while styles keep
+  changing.
 - The toolbar's `strictMode` option and `debug` flag apply to live preview in
   every framework, and Nuxt and SvelteKit share the editor origin with the
   toolbar.

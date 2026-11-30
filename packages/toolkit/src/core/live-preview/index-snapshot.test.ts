@@ -37,6 +37,18 @@ describe('indexSnapshot', () => {
     expect(index.get('btn-1')).toEqual([['a'], ['b']]);
   });
 
+  it('records every path of one object referenced from several places', () => {
+    const shared = { _id: 'x', child: { _id: 'c' } };
+
+    const index = indexSnapshot({ a: shared, b: [shared] });
+
+    expect(index.get('x')).toEqual([['a'], ['b', 0]]);
+    expect(index.get('c')).toEqual([
+      ['a', 'child'],
+      ['b', 0, 'child'],
+    ]);
+  });
+
   it('survives cyclic references without infinite looping', () => {
     const node: Record<string, unknown> = { _id: 'x-1' };
     node.self = node;

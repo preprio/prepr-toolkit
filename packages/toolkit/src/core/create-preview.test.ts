@@ -356,6 +356,17 @@ describe('createPreprPreview', () => {
     expect(element()).toBeNull();
   });
 
+  it('destroy() unmounts the toolbar UI rendered into the element', () => {
+    stubTopLevel();
+    const controller = createPreprPreview({ props: PROPS });
+    const shadow = element()!.shadowRoot!;
+    expect(shadow.childNodes.length).toBeGreaterThan(0);
+
+    controller.destroy();
+
+    expect(shadow.childNodes.length).toBe(0);
+  });
+
   it('does NOT render a visible <prepr-toolbar> when inside an iframe', () => {
     // Default context is iframe (see beforeEach).
     const controller = createPreprPreview({ props: PROPS });
@@ -719,6 +730,43 @@ describe('createPreprPreview', () => {
       expect(liveReadyMessages()).toHaveLength(1);
       bridge.stop();
       controller.destroy();
+    });
+
+    it('no longer reaches a live preview once the toolbar is destroyed', () => {
+      const strict = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+      strict.destroy();
+      const controller = createPreprPreview({ props: PROPS });
+      const bridge = createLiveBridge({} as LiveStore);
+      bridge.start();
+
+      expect(liveReadyMessages()).toEqual([
+        expect.not.objectContaining({ strictMode: true }),
+      ]);
+      bridge.stop();
+      controller.destroy();
+    });
+
+    it('stays on when another toolbar set it first', () => {
+      const first = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+      const second = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+      second.destroy();
+      const bridge = createLiveBridge({} as LiveStore);
+      bridge.start();
+
+      expect(liveReadyMessages()).toEqual([
+        expect.objectContaining({ strictMode: true }),
+      ]);
+      bridge.stop();
+      first.destroy();
     });
   });
 

@@ -13,7 +13,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { syncPreprLiveLog } = vi.hoisted(() => ({
-  syncPreprLiveLog: vi.fn(async (_log: unknown) => {}),
+  syncPreprLiveLog: vi.fn(async (_log: unknown): Promise<boolean> => true),
 }));
 vi.mock('./live-action', () => ({ syncPreprLiveLog }));
 
@@ -42,6 +42,8 @@ async function render(ui: React.ReactElement) {
   await React.act(async () => root.render(ui));
   return {
     container,
+    rerender: (next: React.ReactElement) =>
+      React.act(async () => root.render(next)),
     unmount: () => React.act(async () => root.unmount()),
   };
 }
@@ -96,6 +98,36 @@ describe('useLive', () => {
       });
     });
     expect(container.querySelector('h1')?.textContent).toBe('Hi');
+  });
+
+  it('follows new data inside an iframe while live preview has not started', async () => {
+    stubFramed();
+    const view = await render(
+      <Heading page={{ _id: 'hero-1', heading: 'One' }} />,
+    );
+    await view.rerender(<Heading page={{ _id: 'hero-1', heading: 'Two' }} />);
+    expect(view.container.querySelector('h1')?.textContent).toBe('Two');
+  });
+
+  it('never paints the previous data when new data arrives while live', async () => {
+    stubFramed();
+    initLivePreview({ enabled: true });
+    await liveStarted();
+    const painted: string[] = [];
+    function Recorder({ page }: { page: { _id: string; heading: string } }) {
+      const live = useLive(page);
+      React.useEffect(() => {
+        painted.push(live.heading);
+      });
+      return <h1>{live.heading}</h1>;
+    }
+    const view = await render(
+      <Recorder page={{ _id: 'hero-1', heading: 'One' }} />,
+    );
+    painted.length = 0;
+    await view.rerender(<Recorder page={{ _id: 'hero-1', heading: 'Two' }} />);
+    expect(painted).not.toContain('One');
+    expect(view.container.querySelector('h1')?.textContent).toBe('Two');
   });
 
   it('picks up a registration made before live preview started', async () => {
@@ -155,6 +187,65 @@ describe('useLive', () => {
 
     expect(reload).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem('__prepr_live_quarantine')).toContain('boom');
+    await view.unmount();
+    sessionStorage.clear();
+    vi.useRealTimers();
+  });
+
+  it('sets aside only the change a client component cannot render while the editor keeps typing', async () => {
+    vi.useFakeTimers();
+    stubFramed();
+    document.body.innerHTML = '';
+    sessionStorage.clear();
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    function Fragile({ page }: { page: { _id: string; heading: string } }) {
+      const live = useLive(page);
+      return live.heading === 'boom' ? (
+        <p>Error</p>
+      ) : (
+        <h1 data-prepr-encoded="">{live.heading}</h1>
+      );
+    }
+    initLivePreview({ enabled: true });
+    await liveStarted();
+    const view = await render(
+      <Fragile page={{ _id: 'hero-1', heading: 'Hi' }} />,
+    );
+
+    post({ event: 'prepr:initVE' });
+    // A change every 100 ms never leaves a full window without a newer one.
+    for (let i = 0; i < 5; i++) {
+      await React.act(async () => {
+        post({
+          event: 'prepr:fieldChange',
+          itemId: 'hero-1',
+          field: `field${i}`,
+          value: `t${i}`,
+        });
+      });
+      await React.act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+    }
+    await React.act(async () => {
+      post({
+        event: 'prepr:fieldChange',
+        itemId: 'hero-1',
+        field: 'heading',
+        value: 'boom',
+      });
+    });
+    await React.act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(reload).toHaveBeenCalledTimes(1);
+    const quarantined = JSON.parse(
+      sessionStorage.getItem('__prepr_live_quarantine') ?? '[]',
+    ) as string[];
+    expect(quarantined).toHaveLength(1);
+    expect(quarantined[0]).toContain('boom');
     await view.unmount();
     sessionStorage.clear();
     vi.useRealTimers();
@@ -478,6 +569,7 @@ describe('PreprRefresh', () => {
       page.innerHTML = JSON.stringify(log).includes('boom')
         ? '<p>Something went wrong</p>'
         : '<h1 data-prepr-encoded>ok</h1>';
+      return true;
     });
     await render(<PreprRefresh enabled />);
     await liveStarted();
@@ -506,7 +598,7 @@ describe('PreprRefresh', () => {
 
     page.remove();
     sessionStorage.clear();
-    syncPreprLiveLog.mockImplementation(async () => {});
+    syncPreprLiveLog.mockImplementation(async () => true);
     vi.useRealTimers();
   });
 
@@ -531,6 +623,165 @@ describe('PreprRefresh', () => {
 
     expect(syncPreprLiveLog).not.toHaveBeenCalled();
     expect(refresh).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('sets aside only the change that broke the page while the editor keeps typing', async () => {
+    vi.useFakeTimers();
+    stubFramed();
+    sessionStorage.clear();
+    syncPreprLiveLog.mockClear();
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    const page = document.createElement('main');
+    page.innerHTML = '<h1 data-prepr-encoded>Stored</h1>';
+    document.body.appendChild(page);
+    await render(<PreprRefresh enabled />);
+    await liveStarted();
+
+    await React.act(async () => {
+      post({ event: 'prepr:initVE' });
+      // Each change arrives before the previous render's settle window ends.
+      for (let i = 0; i < 10; i++) {
+        post({
+          event: 'prepr:fieldChange',
+          itemId: 'p',
+          field: 'title',
+          value: `t${i}`,
+        });
+        await vi.advanceTimersByTimeAsync(400);
+      }
+      post({
+        event: 'prepr:fieldChange',
+        itemId: 'p',
+        field: 'body',
+        value: 'boom',
+      });
+      await vi.advanceTimersByTimeAsync(5);
+      page.innerHTML = '<p>Something went wrong</p>';
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    expect(reload).toHaveBeenCalledTimes(1);
+    const quarantined = JSON.parse(
+      sessionStorage.getItem('__prepr_live_quarantine') ?? '[]',
+    ) as string[];
+    expect(quarantined).toHaveLength(1);
+    expect(quarantined[0]).toContain('boom');
+    page.remove();
+    sessionStorage.clear();
+    vi.useRealTimers();
+  });
+
+  it('stops watching the render once unmounted', async () => {
+    vi.useFakeTimers();
+    stubFramed();
+    syncPreprLiveLog.mockClear();
+    // A render that never answers keeps the watch on it running.
+    syncPreprLiveLog.mockImplementation(() => new Promise<boolean>(() => {}));
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    const page = document.createElement('main');
+    page.innerHTML = '<h1 data-prepr-encoded>Stored</h1>';
+    document.body.appendChild(page);
+    const view = await render(<PreprRefresh enabled />);
+    await liveStarted();
+
+    await React.act(async () => {
+      post({ event: 'prepr:initVE' });
+      post({
+        event: 'prepr:fieldChange',
+        itemId: 'p',
+        field: 'title',
+        value: 'v',
+      });
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(syncPreprLiveLog).toHaveBeenCalledTimes(1);
+    // Past the window client components get to break the page in.
+    await React.act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    await view.unmount();
+    page.innerHTML = '<p>A page without Prepr content</p>';
+    await React.act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+
+    expect(reload).not.toHaveBeenCalled();
+    page.remove();
+    syncPreprLiveLog.mockImplementation(async () => true);
+    vi.useRealTimers();
+  });
+
+  it('does not reload when the editor follows a link to a page without Prepr content', async () => {
+    vi.useFakeTimers();
+    stubFramed();
+    sessionStorage.clear();
+    syncPreprLiveLog.mockClear();
+    const reload = vi.fn();
+    const location = { href: 'https://site.test/', pathname: '/', reload };
+    vi.stubGlobal('location', location);
+    const page = document.createElement('main');
+    page.innerHTML = '<h1 data-prepr-encoded>Stored</h1>';
+    document.body.appendChild(page);
+    await render(<PreprRefresh enabled />);
+    await liveStarted();
+
+    await React.act(async () => {
+      post({ event: 'prepr:initVE' });
+      post({
+        event: 'prepr:fieldChange',
+        itemId: 'p',
+        field: 'title',
+        value: 'v',
+      });
+      await vi.advanceTimersByTimeAsync(150);
+      location.pathname = '/about';
+      page.innerHTML = '<p>A page without Prepr content</p>';
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(reload).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem('__prepr_live_quarantine')).toBeNull();
+    page.remove();
+    vi.useRealTimers();
+  });
+
+  it('stops sending changes when this Next.js version cannot re-render with them', async () => {
+    vi.useFakeTimers();
+    stubFramed();
+    syncPreprLiveLog.mockClear();
+    syncPreprLiveLog.mockImplementation(async () => false);
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    const page = document.createElement('main');
+    page.innerHTML = '<h1 data-prepr-encoded>Stored</h1>';
+    document.body.appendChild(page);
+    await render(<PreprRefresh enabled />);
+    await liveStarted();
+
+    await React.act(async () => {
+      post({ event: 'prepr:initVE' });
+      for (const value of ['a', 'ab', 'abc']) {
+        post({
+          event: 'prepr:fieldChange',
+          itemId: 'p',
+          field: 'title',
+          value,
+        });
+        await vi.advanceTimersByTimeAsync(200);
+      }
+      // Nothing watches the page once the route cannot re-render.
+      await vi.advanceTimersByTimeAsync(400);
+      page.innerHTML = '<p>A page without Prepr content</p>';
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(syncPreprLiveLog).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+    page.remove();
+    syncPreprLiveLog.mockImplementation(async () => true);
     vi.useRealTimers();
   });
 

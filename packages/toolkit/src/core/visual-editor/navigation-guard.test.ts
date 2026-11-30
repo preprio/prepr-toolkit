@@ -185,6 +185,20 @@ describe('navigation guard', () => {
       expect(onBlocked).not.toHaveBeenCalled();
     });
 
+    it('stops links and forms that target the top or parent frame', () => {
+      // Inside the editor frame these replace the whole editor, not just the
+      // preview, so they are leaving the page like a same-frame link.
+      for (const target of ['_top', '_parent', '_TOP']) {
+        expect(click(link('/pricing', { target })).defaultPrevented).toBe(true);
+        const form = document.createElement('form');
+        form.action = '/search';
+        form.target = target;
+        document.body.appendChild(form);
+        expect(submit(form).defaultPrevented).toBe(true);
+      }
+      expect(onBlocked).toHaveBeenCalledTimes(6);
+    });
+
     it('lets Ctrl, Cmd and Shift clicks open a new tab or window', () => {
       const a = link('/pricing');
       expect(click(a, { ctrlKey: true }).defaultPrevented).toBe(false);
@@ -205,6 +219,25 @@ describe('navigation guard', () => {
       navigation.dispatchEvent(nav);
       expect(nav.defaultPrevented).toBe(false);
       expect(onBlocked).not.toHaveBeenCalled();
+    });
+
+    it('permits an Alt-clicked link only briefly', () => {
+      vi.useFakeTimers();
+      try {
+        const navigation = new FakeNavigation();
+        (window as { navigation?: unknown }).navigation = navigation;
+        editor.setNavigationGuard(false);
+        editor.setNavigationGuard(true);
+
+        click(link('/pricing'), { altKey: true });
+        vi.advanceTimersByTime(60_000);
+        const nav = navigateEvent('/pricing');
+        navigation.dispatchEvent(nav);
+        expect(nav.defaultPrevented).toBe(true);
+        expect(onBlocked).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('does not report a click that selects a field inside a link', () => {

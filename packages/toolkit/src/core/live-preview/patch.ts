@@ -165,6 +165,49 @@ function isPatchable(current: unknown): boolean {
   );
 }
 
+/** The value at `path`, or undefined where the path no longer exists. */
+function nodeAt(root: unknown, path: LivePath): unknown {
+  let node = root;
+  for (const step of path) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = (node as Record<string | number, unknown>)[step];
+  }
+  return node;
+}
+
+/**
+ * The data keys an editor field path addresses below `start`, and the value
+ * found there. The data holds the editor's API id or its snake_case GraphQL
+ * name. The editor wraps a component's and a list's values in an `items`
+ * segment the data does not have, so `items` is skipped unless the data
+ * holds a field by that name.
+ */
+function resolveFieldPath(
+  start: unknown,
+  segments: string[],
+): { steps: LivePath; node: unknown } {
+  const steps: LivePath = [];
+  let node = start;
+  for (const segment of segments) {
+    let step: string | number = segment;
+    if (INDEX_SEGMENT.test(segment)) {
+      step = Number(segment);
+    } else if (node !== null && typeof node === 'object') {
+      const key = Array.isArray(node)
+        ? undefined
+        : fieldKeyIn(node as Record<string, unknown>, segment);
+      if (key === undefined && segment === 'items') continue;
+      step = key ?? segment;
+    }
+    steps.push(step);
+    node =
+      node !== null && typeof node === 'object'
+        ? (node as Record<string | number, unknown>)[step]
+        : undefined;
+  }
+  return { steps, node };
+}
+
 function cloneNode(node: unknown): Record<string | number, unknown> {
   return Array.isArray(node)
     ? ([...node] as unknown as Record<number, unknown>)
@@ -219,17 +262,7 @@ function expandTextBody(
   if (segments[segments.length - 1] !== 'body' || typeof value !== 'string') {
     return [[field, value]];
   }
-  let node: unknown = root;
-  for (const step of path) {
-    node = (node as Record<string | number, unknown>)[step];
-  }
-  for (const segment of segments.slice(0, -1)) {
-    if (node === null || typeof node !== 'object') return [[field, value]];
-    const record = node as Record<string | number, unknown>;
-    node = INDEX_SEGMENT.test(segment)
-      ? record[Number(segment)]
-      : record[fieldKeyIn(record, segment) ?? segment];
-  }
+  const { node } = resolveFieldPath(nodeAt(root, path), segments.slice(0, -1));
   if (node === null || typeof node !== 'object' || Array.isArray(node)) {
     return [[field, value]];
   }
@@ -258,26 +291,8 @@ function patchAtPath(
   // `content.3.body` is the body of the fourth dynamic content entry.
   const segments = field.split('.');
   if (segments.some((s) => FORBIDDEN_SEGMENTS.has(s))) return root;
-  let node: unknown = root;
-  for (const step of path) {
-    node = (node as Record<string | number, unknown>)[step];
-  }
-  const fullPath: LivePath = [...path];
-  for (const segment of segments) {
-    let step: string | number = segment;
-    if (INDEX_SEGMENT.test(segment)) {
-      step = Number(segment);
-    } else if (node !== null && typeof node === 'object') {
-      // The data holds the editor's API id or its snake_case GraphQL name.
-      step = fieldKeyIn(node as Record<string, unknown>, segment) ?? segment;
-    }
-    fullPath.push(step);
-    node =
-      node !== null && typeof node === 'object'
-        ? (node as Record<string | number, unknown>)[step]
-        : undefined;
-  }
-  return writeAtPath(root, fullPath, value, markChanged);
+  const { steps } = resolveFieldPath(nodeAt(root, path), segments);
+  return writeAtPath(root, [...path, ...steps], value, markChanged);
 }
 
 /**
@@ -455,7 +470,10 @@ export function syncListSnapshot(
 
   let root = snapshot;
   for (const path of paths) {
-    root = syncListAtPath(root, [...path, ...fieldPath], entries);
+    // Resolved like a field change, so the list is found under its
+    // snake_case key and past the editor's `items` segments.
+    const { steps } = resolveFieldPath(nodeAt(root, path), fieldPath);
+    root = syncListAtPath(root, [...path, ...steps], entries);
   }
   return root;
 }

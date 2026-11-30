@@ -29,19 +29,37 @@ export interface UseNormalizedQueryOptions {
   operationName?: string;
 }
 
+const MAX_SAVED_ENTRIES = 500;
+
 let applyLog: typeof applyPatchLog | null = null;
 const log = shallowRef<LivePatch[]>([]);
+// A save clears the live log at once, but the saved content only reaches the
+// page with the data `onSave` reloads, 150 ms later at the earliest, and never
+// without `onSave`. The saved changes are kept here and replayed onto data
+// loaded before the save, so the page does not show the pre-save content in
+// between. `savedDropped` counts entries trimmed off the front, so positions
+// recorded by a query stay valid.
+const saved = shallowRef<LivePatch[]>([]);
+let savedDropped = 0;
 
 const live = createLiveStarter({
   onStart(store, runtime) {
     applyLog = runtime.applyPatchLog;
     store.onLogChange((next) => {
+      if (!next.length && log.value.length) {
+        const all = [...saved.value, ...log.value];
+        const excess = Math.max(0, all.length - MAX_SAVED_ENTRIES);
+        savedDropped += excess;
+        saved.value = all.slice(excess);
+      }
       log.value = next;
     });
   },
   onReset() {
     applyLog = null;
     log.value = [];
+    saved.value = [];
+    savedDropped = 0;
   },
 });
 
@@ -85,11 +103,25 @@ export function useNormalizedQuery<T>(
       offInvalidate?.();
     });
   }
+  // Saves recorded before `data` last changed are already in it; only the
+  // ones since are replayed.
+  let source = unref(data);
+  let savedFrom = savedDropped + saved.value.length;
   // The log only fills once `applyLog` is loaded.
   return computed(() => {
     const value = annotated.value;
-    return log.value.length && applyLog
-      ? applyLog(query, value, log.value, operationName)
+    const savedNow = saved.value;
+    const raw = unref(data);
+    if (raw !== source) {
+      source = raw;
+      savedFrom = savedDropped + savedNow.length;
+    }
+    const pending = [
+      ...savedNow.slice(Math.max(0, savedFrom - savedDropped)),
+      ...log.value,
+    ];
+    return pending.length && applyLog
+      ? applyLog(query, value, pending, operationName)
       : value;
   });
 }

@@ -261,8 +261,10 @@ export function processFrameworkRequest(
     .get('x-forwarded-proto')
     ?.split(',')[0]
     ?.trim();
+  // Compared case-insensitively: proxies do not normalize the value, and some
+  // send `HTTPS`.
   const isSecure = forwardedProto
-    ? forwardedProto === 'https'
+    ? forwardedProto.toLowerCase() === 'https'
     : url.protocol === 'https:';
   const crossSite: Pick<CookieSpec, 'sameSite' | 'secure'> = isSecure
     ? { sameSite: 'None', secure: true }
@@ -320,6 +322,11 @@ export function processFrameworkRequest(
       value: uid,
       maxAge: ONE_YEAR_SECONDS,
       path: '/',
+      // A preview runs inside the Prepr editor's cross-site iframe, where the
+      // browser drops a cookie without these attributes. Every preview request
+      // would then mint a new visitor id and create a new customer profile.
+      // Production cookies keep the browser defaults.
+      ...(opts?.preview ? crossSite : {}),
     });
     requestHeaders.set('Prepr-Customer-Id-Created', 'true');
   }

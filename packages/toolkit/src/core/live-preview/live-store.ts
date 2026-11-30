@@ -61,6 +61,15 @@ interface Entry {
 }
 
 /**
+ * Whether a pushed value can add, remove or move `_id`-carrying objects, which
+ * leaves the snapshot index stale. Scalar pushes keep it valid, so typing
+ * never pays for a re-index.
+ */
+function isStructured(value: LiveValue): boolean {
+  return value !== null && typeof value === 'object';
+}
+
+/**
  * The log with `patch` recorded, replacing an older change to the same field
  * so the log stays short while an editor types. A field path can hold a list
  * position (`content.3.body`), so the older change is kept when a list
@@ -157,13 +166,17 @@ export function createLiveStore(options: LiveStoreOptions = {}): LiveStore {
       // content: replay the log. Replaying onto data that has them is a no-op.
       for (const patch of log) {
         if (patch.type === 'field') {
-          entry.snapshot = patchSnapshot(
+          const next = patchSnapshot(
             entry.snapshot,
             entry.index,
             patch.itemId,
             patch.field,
             patch.value,
           );
+          if (next !== entry.snapshot) {
+            entry.snapshot = next;
+            if (isStructured(patch.value)) entry.index = indexSnapshot(next);
+          }
         } else {
           const next = syncListSnapshot(
             entry.snapshot,
@@ -210,6 +223,7 @@ export function createLiveStore(options: LiveStoreOptions = {}): LiveStore {
         );
         if (next !== entry.snapshot) {
           entry.snapshot = next;
+          if (isStructured(value)) entry.index = indexSnapshot(next);
           notify(entry);
         }
       }
