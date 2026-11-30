@@ -81,6 +81,8 @@ Disabling a feature also stops its `segment_changed` / `variant_changed` events,
 
 `ui: false` keeps every non-visual side effect wired — click-to-edit, the editor bridge, scroll restore, cookies and headers — while rendering no chrome of its own. That is how a site gets live editing, or editor scroll restore, alongside its own UI instead of the Prepr bar.
 
+Click-to-edit then works inside the Prepr editor, which turns edit mode on itself. Outside the editor, edit mode starts off on every page load and only the toolbar's Edit mode control turns it on, so a headless preview opened on its own has no way to enter edit mode.
+
 ```typescript
 // Live editing, no bar:
 const preview = createPreprPreview({
