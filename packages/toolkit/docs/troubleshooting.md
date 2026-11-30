@@ -25,6 +25,8 @@
 
 ## Live preview does not update
 
+- **Next.js: check `PreprRefresh`**: `normalizeQuery` applies the changes, but `PreprRefresh` in the root layout is what sends them to the server while an editor types. Without it the page only updates on save.
+- **Astro: check that the page renders on demand**: a prerendered page cannot be rendered again with the changes. Use `output: 'server'`, or `export const prerender = false` on the page.
 - **Check `enabled`**: every live preview entry point needs your preview flag. On Next.js and Astro the middleware must also run with `preview: true` for that page.
 - **Check the preview URL in Prepr**: it must point at a deployment that uses the GraphQL Preview token. A production build with preview off shows saved content only.
 - **Check `_id`**: an item or component whose query does not select `_id` stays static. Add the `preprIds` Codegen transform, or see [Preparing your queries](./live-preview.md#preparing-your-queries).
