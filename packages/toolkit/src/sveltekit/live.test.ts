@@ -78,10 +78,105 @@ describe('normalizedQuery', () => {
     });
     expect(seen.value.Post.title).toBe('New');
     expect(data.Post.title).toBe('Old');
+    unsubscribe();
+  });
 
-    // Data refetched after a save starts clean again.
+  it('keeps showing the saved changes until the refetched data arrives', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('top', {} as Window);
+    const onSave = vi.fn();
+    const titles: string[] = [];
+    const unsubscribe = normalizedQuery(
+      QUERY,
+      { Post: { _id: 'p', title: 'Old' } },
+      { enabled: true, onSave },
+    ).subscribe((value) => titles.push(value.Post.title));
+    await vi.dynamicImportSettled();
+
+    post({ event: 'prepr:initVE' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'title',
+      value: 'New',
+    });
     post({ event: 'prepr:itemChanged', itemId: 'p' });
-    expect(seen.value.Post.title).toBe('Old');
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    // Never back to the pre-save content in between.
+    expect(titles[0]).toBe('Old');
+    expect(titles.slice(1)).not.toContain('Old');
+    expect(titles.at(-1)).toBe('New');
+
+    // `invalidateAll` hands the page new data, which `$derived` turns into a
+    // new store.
+    const { seen } = read(
+      normalizedQuery(
+        QUERY,
+        { Post: { _id: 'p', title: 'Saved' } },
+        { enabled: true, onSave },
+      ),
+    );
+    expect(seen.value.Post.title).toBe('Saved');
+    unsubscribe();
+    vi.useRealTimers();
+  });
+
+  it('keeps the last changes after a save without onSave', async () => {
+    vi.stubGlobal('top', {} as Window);
+    const { seen, unsubscribe } = read(
+      normalizedQuery(
+        QUERY,
+        { Post: { _id: 'p', title: 'Old' } },
+        { enabled: true },
+      ),
+    );
+    await vi.dynamicImportSettled();
+
+    post({ event: 'prepr:initVE' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'title',
+      value: 'New',
+    });
+    post({ event: 'prepr:itemChanged', itemId: 'p' });
+    expect(seen.value.Post.title).toBe('New');
+    unsubscribe();
+  });
+
+  it('applies changes typed after a save on top of the saved ones', async () => {
+    vi.stubGlobal('top', {} as Window);
+    const query = '{ Post { _id title intro } }';
+    const { seen, unsubscribe } = read(
+      normalizedQuery(
+        query,
+        { Post: { _id: 'p', title: 'Old', intro: 'Old intro' } },
+        { enabled: true },
+      ),
+    );
+    await vi.dynamicImportSettled();
+
+    post({ event: 'prepr:initVE' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'title',
+      value: 'New',
+    });
+    post({ event: 'prepr:itemChanged', itemId: 'p' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'intro',
+      value: 'New intro',
+    });
+    expect(seen.value.Post).toEqual({
+      _id: 'p',
+      title: 'New',
+      intro: 'New intro',
+    });
     unsubscribe();
   });
 

@@ -385,6 +385,46 @@ describe('components', () => {
     container.remove();
   });
 
+  it('PreprToolbar navigation.navigate refreshes after the push so shared layouts refetch', async () => {
+    // A soft push only re-renders the changed segment; layouts keep the data
+    // they fetched with the previous segment/variant/preview cookies.
+    const calls: string[] = [];
+    const router = {
+      push: vi.fn((url: string) => calls.push(`push:${url}`)),
+      refresh: vi.fn(() => calls.push('refresh')),
+    };
+    const createPreprPreview = vi.fn().mockReturnValue({ destroy: vi.fn() });
+
+    vi.doMock('../core/create-preview', () => ({ createPreprPreview }));
+    vi.doMock('next/navigation', () => ({
+      useRouter: () => router,
+      usePathname: () => '/blog',
+    }));
+
+    const React = await import('react');
+    const { default: ReactDOMClient } = await import('react-dom/client');
+    const { PreprToolbar } = await import('./components');
+
+    const props = { activeSegment: null, activeVariant: null, data: [] };
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = ReactDOMClient.createRoot(container);
+
+    await React.act(async () => {
+      root.render(React.createElement(PreprToolbar, props));
+    });
+
+    const navigation = createPreprPreview.mock.calls[0][0].navigation;
+    navigation.navigate('/blog?prepr_preview_segment=vip');
+
+    expect(calls).toEqual(['push:/blog?prepr_preview_segment=vip', 'refresh']);
+
+    await React.act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
   it('PreprTrackingPixel calls loadTrackingPixel on effect, returns null', async () => {
     const loadTrackingPixel = vi.fn();
     vi.doMock('../core/pixel', () => ({ loadTrackingPixel }));

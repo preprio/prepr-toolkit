@@ -5,96 +5,46 @@ All notable changes to `@preprio/toolkit`. The format follows
 [semantic versioning](https://semver.org/). Releases before 1.0.0 are listed on the
 [GitHub releases page](https://github.com/preprio/prepr-toolkit/releases).
 
-## 1.0.0-rc.6
+## 1.0.0
 
-### Fixed
-
-- Live preview: rich text with links to items or assets now updates while
-  the editor types. Those links keep the href the page already shows for
-  them; a link added since the last save shows as its text until save.
-
-## 1.0.0-rc.5
-
-### Added
-
-- Next.js: `livePreviewFetch` reuses a query's last response for renders
-  that only show unsaved changes, so typing in the editor does not fetch
-  every query from Prepr again. A page load or a save still fetches.
-- `syncDebounceMs` on `PreprRefresh` and `startHtmlLivePreview`: how long
-  typing must pause before unsaved changes go to the server (default 150).
-
-### Changed
-
-- `annotateEditLinks` (and so `normalizeQuery`) writes the hidden edit link
-  of text in list entries in the compact form Prepr's API uses, about half
-  the bytes per field, and remembers links it has rewritten, so repeated
-  preview renders of the same content skip the decoding.
-
-## 1.0.0-rc.4
-
-### Changed
-
-- Next.js live preview: `PreprRefresh` sends the next unsaved change as soon
-  as the previous re-render has answered, instead of a second later, so typing
-  shows up sooner on routes that render slowly.
-
-## 1.0.0-rc.3
-
-### Added
-
-- `createPreprIds({ optionalInTypes: true })` types the added `_id` as optional, so
-  test fixtures and mocks written against the generated types keep compiling.
-
-### Changed
-
-- `preprIds` no longer adds `_id` next to a fragment spread on the same type;
-  the fragment selects it. With fragment masking, `makeFragmentData` alone
-  builds the parent again. Code that read `_id` on such a level selects it in
-  the query.
-
-### Documentation
-
-- Live preview: hand-written test data with `preprIds`, several queries on
-  one page, and `normalizeQuery` making a Next.js route dynamic in preview.
-- Troubleshooting: clean invisible characters with `stegaClean`, after
-  `normalizeQuery`.
-- Astro: the live preview snippet defines the preview flag it uses.
-
-## 1.0.0-rc.2
-
-### Documentation
-
-- The README and the guides link to each other with relative paths instead of
-  full GitHub URLs.
-
-## 1.0.0-rc.1
-
-First release candidate of 1.0.0. **No breaking changes since 0.4.3**: every
-export, option, cookie, header and `data-prepr-*` attribute keeps its name and
-behaviour, so upgrading is a version bump.
+**No breaking changes since 0.4.3**: every export, option, cookie, header and
+`data-prepr-*` attribute keeps its name and behaviour, so upgrading from 0.4.x
+or a 1.0.0 release candidate is a version bump.
 
 ```bash
-npm install @preprio/toolkit@rc
+npm install @preprio/toolkit@latest
 ```
 
 ### Added
 
 - **Live preview.** The page shows what an editor types in Prepr before they
   save.
-  - Next.js: `normalizeQuery` for server components, plus `PreprRefresh`,
-    `useLive` and `initLivePreview` from the new `@preprio/toolkit/nextjs/live`.
+  - Next.js: `normalizeQuery` for server components, with `PreprRefresh`
+    from the new `@preprio/toolkit/nextjs/live` in the root layout. Updates
+    while typing need Next.js 16; older versions update on save. Plus
+    `useLive` and `initLivePreview` for client components. `livePreviewFetch`
+    reuses a query's last response while an editor types, so only a page
+    load or a save fetches from Prepr.
   - Astro: `normalizeQuery` from `@preprio/toolkit/astro`.
   - SvelteKit: `normalizedQuery` from the new `@preprio/toolkit/sveltekit/live`.
   - Nuxt: `useNormalizedQuery` from the new `@preprio/toolkit/nuxt/live`.
   - Any other stack: `normalizeQuery`, `readLiveLogFromRequest` and
     `startHtmlLivePreview` from the core.
+  - `syncDebounceMs` on `PreprRefresh` and `startHtmlLivePreview` sets how
+    long typing pauses before changes go to the server. Default `0`: a change
+    goes out as soon as the editor sends it, and renders run one at a time.
+  - Rich text links to items and assets keep the href the page shows for
+    them. A link added since the last save shows as its text until save.
 - **`@preprio/toolkit/codegen`.** The `preprIds` document transform selects
-  `_id` wherever the schema has one, which live preview and click-to-edit match
-  on. `createPreprIds` and `addPreprIds` cover custom setups.
+  `_id` wherever the schema has one, which live preview and click-to-edit
+  match on. `createPreprIds` and `addPreprIds` cover custom setups, and
+  `createPreprIds({ optionalInTypes: true })` types the added `_id` as
+  optional for hand-written test data.
 - **Visual editor inside the Prepr editor.** Outlines and labels in the
-  editor's language, images click-to-edit, scroll to the field selected in the
-  editor, list-item precision, linked items told apart from unrelated content,
-  and a prompt before the preview navigates away from the open item.
+  editor's language, images click-to-edit (including the right image of a
+  gallery or slider), scroll to the field selected in the editor, list-item
+  precision, linked items told apart from unrelated content, and a prompt
+  before the preview navigates away from the open item.
 - `previewAttrs` and `stegaTarget` make values without an edit link
   click-to-edit. `annotateEditLinks` adds list entry ids to edit links.
 - New markup attributes: `data-prepr-entry-id`, `data-prepr-reference` and
@@ -111,13 +61,42 @@ npm install @preprio/toolkit@rc
   `EditorHandshake`, `EditorReference`, `EditorAsset`, `ScrollToFieldMessage`,
   `LiveEditTarget`, `LiveValue`, `LiveListEntry`, `LiveObject`, `LiveScalar`.
 
+### Changed
+
+- `getToolbarProps` logs a server-side `console.warn` when it cannot load
+  the segments, once per distinct failure. It still returns an empty list and
+  never throws. The warning names the error code and never includes the token.
+- `getPreprEnvironmentSegments` names "Enable edit mode" in its
+  `INVALID_RESPONSE` error when the access token cannot list segments. Prepr
+  only exposes segments to tokens with that option checked.
+
 ### Fixed
 
-- Live preview in Nuxt and SvelteKit now shares the editor origin and the
-  `debug` flag with the toolbar. Each entry point is bundled separately and
-  kept its own copy of that state.
-- The toolbar's `strictMode` option applies to live preview in every
-  framework, not only Astro.
+- The middleware no longer fails the request when a query param, cookie or
+  header holds a character above U+00FF, such as `€` in a UTM tag. Such
+  characters are forwarded percent-encoded.
+- Astro and SvelteKit: the middleware sets its cookie on responses with
+  immutable headers, such as `Response.redirect`, instead of failing the
+  request.
+- Astro, SvelteKit and Nuxt: `Prepr-*` headers a visitor sends are removed
+  from the request, as on Next.js, so they never reach the Prepr API.
+- Nuxt: a `Host` header that is not a valid host no longer fails the request.
+- The segment picker no longer lists the folders segments are grouped in.
+  `getPreprEnvironmentSegments` leaves out `_Segments` entries without an
+  `api_id`.
+- In preview, the visitor id cookie gets `SameSite=None; Secure` like the
+  other preview cookies, so the Prepr editor's iframe keeps one visitor id
+  instead of creating a new one per page view. Production cookies are
+  unchanged.
+- `x-forwarded-proto` is read case-insensitively.
+- Next.js: a segment, variant or preview switch in the toolbar also refreshes
+  shared layouts, not only the page.
+- Stega auto-cleaning also cleans a document title set later by client-side
+  navigation, and checks hidden text at most once per frame while styles keep
+  changing.
+- The toolbar's `strictMode` option and `debug` flag apply to live preview in
+  every framework, and Nuxt and SvelteKit share the editor origin with the
+  toolbar.
 - CommonJS consumers resolve the `.d.cts` type declarations.
 - The middleware issues a visitor id on Node 18, where `crypto.randomUUID` is
   not a global.
@@ -144,7 +123,10 @@ npm install @preprio/toolkit@rc
 
 ### Documentation
 
-- The README is now an overview with a step-by-step live preview setup. The
+- The README is an overview with a step-by-step live preview setup. The
   per-framework guides, configuration, API reference, visual editing and
-  troubleshooting moved to
+  troubleshooting are in
   [`packages/toolkit/docs`](https://github.com/preprio/prepr-toolkit/tree/main/packages/toolkit/docs).
+- Troubleshooting covers an empty segment picker, live preview on Next.js and
+  Astro, values cleaned with `stegaClean`, and importing the toolbar in a
+  Next.js client component.

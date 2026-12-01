@@ -4,7 +4,7 @@ import {
   vercelStegaSplit,
 } from '@vercel/stega';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { effectScope, nextTick, ref } from 'vue';
+import { effectScope, nextTick, ref, watchEffect } from 'vue';
 
 import { resetForTests } from '../core/live-preview/test-reset';
 import { useNormalizedQuery } from './live';
@@ -46,11 +46,104 @@ describe('useNormalizedQuery', () => {
     });
     await nextTick();
     expect(page.value.Post.title).toBe('New');
+    scope.stop();
+  });
 
-    // Data refetched after a save starts clean again.
+  it('keeps showing the saved changes until the refetched data arrives', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('top', {} as Window);
+    const data = ref({ Post: { _id: 'p', title: 'Old' } });
+    const onSave = vi.fn();
+    const scope = effectScope();
+    const titles: string[] = [];
+    const page = scope.run(() => {
+      const result = useNormalizedQuery(QUERY, data, {
+        enabled: true,
+        onSave,
+      });
+      watchEffect(() => titles.push(result.value.Post.title), {
+        flush: 'sync',
+      });
+      return result;
+    })!;
+    await vi.dynamicImportSettled();
+
+    post({ event: 'prepr:initVE' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'title',
+      value: 'New',
+    });
     post({ event: 'prepr:itemChanged', itemId: 'p' });
-    await nextTick();
-    expect(page.value.Post.title).toBe('Old');
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    // Never back to the pre-save content in between.
+    expect(titles[0]).toBe('Old');
+    expect(titles.slice(1)).not.toContain('Old');
+    expect(page.value.Post.title).toBe('New');
+
+    // `refresh` resolves with the saved content.
+    data.value = { Post: { _id: 'p', title: 'Saved' } };
+    expect(page.value.Post.title).toBe('Saved');
+    scope.stop();
+    vi.useRealTimers();
+  });
+
+  it('keeps the last changes after a save without onSave', async () => {
+    vi.stubGlobal('top', {} as Window);
+    const data = ref({ Post: { _id: 'p', title: 'Old' } });
+    const scope = effectScope();
+    const page = scope.run(() =>
+      useNormalizedQuery(QUERY, data, { enabled: true }),
+    )!;
+    await vi.dynamicImportSettled();
+
+    post({ event: 'prepr:initVE' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'title',
+      value: 'New',
+    });
+    expect(page.value.Post.title).toBe('New');
+    post({ event: 'prepr:itemChanged', itemId: 'p' });
+    expect(page.value.Post.title).toBe('New');
+    scope.stop();
+  });
+
+  it('applies changes typed after a save on top of the saved ones', async () => {
+    vi.stubGlobal('top', {} as Window);
+    const data = ref({ Post: { _id: 'p', title: 'Old', intro: 'Old intro' } });
+    const scope = effectScope();
+    const page = scope.run(() =>
+      useNormalizedQuery('{ Post { _id title intro } }', data, {
+        enabled: true,
+      }),
+    )!;
+    await vi.dynamicImportSettled();
+
+    post({ event: 'prepr:initVE' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'title',
+      value: 'New',
+    });
+    expect(page.value.Post.title).toBe('New');
+    post({ event: 'prepr:itemChanged', itemId: 'p' });
+    post({
+      event: 'prepr:fieldChange',
+      itemId: 'p',
+      field: 'intro',
+      value: 'New intro',
+    });
+    expect(page.value.Post).toEqual({
+      _id: 'p',
+      title: 'New',
+      intro: 'New intro',
+    });
     scope.stop();
   });
 

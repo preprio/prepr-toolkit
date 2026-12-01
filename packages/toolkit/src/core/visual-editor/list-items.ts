@@ -8,7 +8,11 @@ export function listItemIn(
 ): { element: HTMLElement; index: number } | null {
   if (!(target instanceof Element)) return null;
   const li = target.closest('li');
-  if (!li || !encoded.contains(li) || !li.parentElement) return null;
+  // A field rendered as an `<li>` of a list the site builds is one value, not
+  // a line of a rich text list: only an `<li>` inside the field is a block.
+  if (!li || li === encoded || !encoded.contains(li) || !li.parentElement) {
+    return null;
+  }
   const items = Array.from(li.parentElement.children).filter(
     (child) => child.tagName === 'LI',
   );

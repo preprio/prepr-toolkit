@@ -1,3 +1,5 @@
+import { render } from 'preact';
+
 import {
   COOKIE_PREVIEW_MODE,
   COOKIE_SEGMENT,
@@ -182,8 +184,12 @@ export function createPreprPreview(
   // Live preview announces strict mode to the editor in `live_ready`. It may
   // already have done so from another entry point before this toolbar was
   // created, so announce again when the earlier message lacked it.
+  // Set only when this preview turned strict mode on, so `destroy()` leaves it
+  // alone when another toolbar on the page turned it on first.
+  let setStrictMode = false;
   if (options?.strictMode) {
     const shared = sharedState();
+    setStrictMode = !shared.strictMode;
     shared.strictMode = true;
     if (shared.liveAnnouncedStrict === false) {
       sendPreprEvent(
@@ -379,9 +385,16 @@ export function createPreprPreview(
     // The editor selecting a field scrolls the matching element into view. The
     // lookup relies on the attributes the stega scan writes, so it finds
     // nothing until encoded content has been tagged.
-    onScrollToField: ({ field, id, block, entryId, fieldById }) => {
+    onScrollToField: ({ field, id, block, entryId, fieldById, asset }) => {
       if (visualEditor) {
-        void visualEditor.focusField({ field, id, block, entryId, fieldById });
+        void visualEditor.focusField({
+          field,
+          id,
+          block,
+          entryId,
+          fieldById,
+          asset,
+        });
         return;
       }
       if (!scrollToField({ field, id })) {
@@ -414,7 +427,13 @@ export function createPreprPreview(
     if (isIframe) {
       bridge.stop();
     }
+    // Unmounting runs the panel's cleanup; removing the element alone keeps
+    // the rendered tree and its listeners alive.
+    if (el?.shadowRoot) render(null, el.shadowRoot);
     el?.remove();
+    // Strict mode is shared with live preview on the page; a preview created
+    // later without `strictMode` must not inherit it from this one.
+    if (setStrictMode) sharedState().strictMode = false;
     debug.log('preview destroyed');
   }
 

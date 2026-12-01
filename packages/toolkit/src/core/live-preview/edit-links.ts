@@ -15,7 +15,7 @@ import {
 } from './query-document';
 
 /** Edit-link parameter naming the list entry that holds the text. */
-export const ENTRY_PARAM = 'entry';
+const ENTRY_PARAM = 'entry';
 
 interface Context {
   doc: QueryDocument | null;

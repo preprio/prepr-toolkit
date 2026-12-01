@@ -64,7 +64,6 @@ export function createStegaAutoClean(
 ): StegaAutoClean {
   const stripText = options?.enabled ?? true;
   let observer: MutationObserver | null = null;
-  let processing = false;
   // Nodes stripped while their element had no layout box. Held strongly (a
   // WeakSet could not be iterated) and dropped as soon as tagging succeeds.
   let pendingHidden = new Set<Text>();
@@ -72,6 +71,7 @@ export function createStegaAutoClean(
   // debounce restarts so a superseded batch is deferred, never dropped.
   let pendingDirty = new Set<Text>();
   let debounceTimeout: ReturnType<typeof setTimeout> | null = null;
+  let retryFrame: number | null = null;
 
   function cleanTextNode(textNode: Text): boolean {
     if (isIgnoredTextNode(textNode)) return false;
@@ -133,16 +133,23 @@ export function createStegaAutoClean(
     return false;
   }
 
+  /**
+   * <title> lives in <head>, outside the observed body — encoded titles show
+   * raw garbage in the browser tab. Nothing to tag; just strip. Client-side
+   * navigation sets a new title alongside new body content, so every flush
+   * of body changes checks it again.
+   */
+  function cleanTitle(): void {
+    // Runs from a timer too, which can fire after the document is gone (a
+    // test environment torn down, a page being unloaded).
+    if (!stripText || typeof document === 'undefined') return;
+    const title = vercelStegaSplit(document.title);
+    if (title.encoded) document.title = title.cleaned;
+  }
+
   function scanAndClean(): void {
-    processing = true;
     walkTextNodes(document.body, cleanTextNode);
-    // <title> lives in <head>, outside the body walk — encoded titles show
-    // raw garbage in the browser tab. Nothing to tag; just strip.
-    if (stripText) {
-      const title = vercelStegaSplit(document.title);
-      if (title.encoded) document.title = title.cleaned;
-    }
-    processing = false;
+    cleanTitle();
   }
 
   function collectAffected(mutations: MutationRecord[]): Set<Text> {
@@ -184,7 +191,6 @@ export function createStegaAutoClean(
    */
   function retryPendingHidden(): void {
     if (pendingHidden.size === 0) return;
-    processing = true;
     // Copy first: cleanTextNode deletes from the set as nodes resolve.
     [...pendingHidden].forEach((textNode) => {
       if (!textNode.isConnected) {
@@ -193,14 +199,26 @@ export function createStegaAutoClean(
       }
       cleanTextNode(textNode);
     });
-    processing = false;
   }
 
+  function retryPendingHiddenNextFrame(): void {
+    retryFrame = null;
+    retryPendingHidden();
+  }
+
+  // The pass's own writes come back through the observer too, but only as
+  // text equal to the remembered cleaned form (filtered in
+  // `collectAffected`) or as attributes outside the observed filter, so they
+  // never schedule more work.
   function handleMutations(mutations: MutationRecord[]): void {
-    if (processing) return;
     const affected = collectAffected(mutations);
     if (affected.size === 0) {
-      retryPendingHidden();
+      // Class and style changes arrive on every animation tick, and each
+      // retry reads layout for every parked node: one retry per frame is
+      // enough to catch a reveal before it is painted.
+      if (pendingHidden.size > 0 && retryFrame === null) {
+        retryFrame = requestAnimationFrame(retryPendingHiddenNextFrame);
+      }
       return;
     }
 
@@ -213,13 +231,12 @@ export function createStegaAutoClean(
     if (debounceTimeout) clearTimeout(debounceTimeout);
     debounceTimeout = setTimeout(() => {
       debounceTimeout = null;
-      processing = true;
       const batch = [...pendingDirty];
       pendingDirty.clear();
       batch.forEach((textNode) => {
         if (textNode.isConnected) cleanTextNode(textNode);
       });
-      processing = false;
+      cleanTitle();
       retryPendingHidden();
     }, 50);
   }
@@ -270,6 +287,10 @@ export function createStegaAutoClean(
     if (resizeTimeout) {
       clearTimeout(resizeTimeout);
       resizeTimeout = null;
+    }
+    if (retryFrame !== null) {
+      cancelAnimationFrame(retryFrame);
+      retryFrame = null;
     }
     if (observer) {
       observer.disconnect();

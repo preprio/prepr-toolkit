@@ -8,7 +8,7 @@
  */
 import { STEGA_STYLES } from './stega.generated';
 
-export const STEGA_STYLE_MARKER = 'data-prepr-stega';
+const STEGA_STYLE_MARKER = 'data-prepr-stega';
 
 export { STEGA_STYLES };
 

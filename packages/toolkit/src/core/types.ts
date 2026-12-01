@@ -63,6 +63,10 @@ export interface PreprPreviewOptions extends PreprToolbarOptions {
    * own. That is how a site gets live editing, or editor scroll restore, while
    * rendering its own UI instead of the bar.
    *
+   * Edit mode is turned on by the Prepr editor or by the toolbar's Edit mode
+   * control. Outside the editor, a preview without the bar cannot enter edit
+   * mode, so click-to-edit only works inside the editor.
+   *
    * Already implied inside the editor's iframe (the CMS owns the chrome there)
    * and by `?prepr_hide_bar=true`, so this option is for consumers who want a
    * headless preview by their own choice.

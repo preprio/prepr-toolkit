@@ -18,7 +18,7 @@ const SCRIPT_SCHEME = /^(?:javascript|vbscript|data):/i;
  * Whether a string is safe in a link or media field: never a `javascript:`,
  * `vbscript:` or `data:` URL. Other schemes pass, as in stored content.
  */
-export function isSafeLinkValue(value: string): boolean {
+function isSafeLinkValue(value: string): boolean {
   const stripped = value.replace(URL_IGNORED_ANYWHERE, '');
   let start = 0;
   while (start < stripped.length && stripped.charCodeAt(start) <= 0x20) start++;
@@ -26,7 +26,7 @@ export function isSafeLinkValue(value: string): boolean {
 }
 
 /** Whether a key or field name holds a URL a site renders as a link or source. */
-export function isUrlKey(key: string): boolean {
+function isUrlKey(key: string): boolean {
   return URL_KEY.test(key);
 }
 
@@ -41,7 +41,7 @@ function isSafeKeyValue(key: string, value: unknown): boolean {
  * arrays, no prototype keys, `url` must be http(s) and other link keys never
  * a script URL. HTML text passes as sent, like stored rich text.
  */
-export function isLiveValue(v: unknown, depth = 0): v is LiveValue {
+function isLiveValue(v: unknown, depth = 0): v is LiveValue {
   if (v === null || isScalar(v)) return true;
   if (depth >= MAX_DEPTH) return false;
   if (Array.isArray(v)) {

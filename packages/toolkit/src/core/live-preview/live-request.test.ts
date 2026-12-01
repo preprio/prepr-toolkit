@@ -93,6 +93,21 @@ describe('readLiveLogFromRequest', () => {
     expect(await readLiveLogFromRequest(request)).toEqual(LOG);
   });
 
+  it('reads x-forwarded-proto case-insensitively', async () => {
+    const request = new Request('http://site.example/page', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-prepr-live': '1',
+        origin: 'https://site.example',
+        'x-forwarded-proto': 'HTTPS',
+      },
+      body: JSON.stringify({ log: LOG }),
+    });
+
+    expect(await readLiveLogFromRequest(request)).toEqual(LOG);
+  });
+
   it('still rejects another site behind that proxy', async () => {
     const request = new Request('http://site.example/page', {
       method: 'POST',

@@ -27,14 +27,30 @@ export interface NormalizedQueryStore<T> {
   subscribe(run: (value: T) => void): () => void;
 }
 
+const MAX_SAVED_ENTRIES = 500;
+
 let applyLog: typeof applyPatchLog | null = null;
 let log: LivePatch[] = [];
+// A save clears the live log at once, but the saved content only reaches the
+// page with the data `onSave` reloads, 150 ms later at the earliest, and never
+// without `onSave`. The saved changes are kept here and replayed onto data
+// loaded before the save, so the page does not show the pre-save content in
+// between. `savedDropped` counts entries trimmed off the front, so positions
+// recorded by a store stay valid.
+let saved: LivePatch[] = [];
+let savedDropped = 0;
 const logListeners = new Set<() => void>();
 
 const live = createLiveStarter({
   onStart(store, runtime) {
     applyLog = runtime.applyPatchLog;
     store.onLogChange((next) => {
+      if (!next.length && log.length) {
+        const all = [...saved, ...log];
+        const excess = Math.max(0, all.length - MAX_SAVED_ENTRIES);
+        savedDropped += excess;
+        saved = all.slice(excess);
+      }
       log = next;
       logListeners.forEach((listener) => listener());
     });
@@ -42,6 +58,8 @@ const live = createLiveStarter({
   onReset() {
     applyLog = null;
     log = [];
+    saved = [];
+    savedDropped = 0;
     logListeners.clear();
   },
 });
@@ -93,11 +111,19 @@ export function normalizedQuery<T>(
   if (!isFramed()) return constant(annotated);
   live.configure(options);
   void live.start();
+  // `data` is what the page loaded before any save made from here on: new
+  // data after a save comes with a new call, and so a new store.
+  const savedFrom = savedDropped + saved.length;
   // The log only fills once `applyLog` is loaded.
-  const current = (): T =>
-    log.length && applyLog
-      ? applyLog(query, annotated, log, operationName)
+  const current = (): T => {
+    const pending = [
+      ...saved.slice(Math.max(0, savedFrom - savedDropped)),
+      ...log,
+    ];
+    return pending.length && applyLog
+      ? applyLog(query, annotated, pending, operationName)
       : annotated;
+  };
 
   return {
     subscribe(run) {

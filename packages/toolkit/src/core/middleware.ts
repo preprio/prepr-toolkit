@@ -63,14 +63,23 @@ function randomUUID(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+// Stripping control characters is the point of `sanitizeHeaderValue`.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
+// `Headers.set` only accepts byte strings and throws on anything above U+00FF,
+// which an ordinary `€` in a UTM tag is. Such characters are percent-encoded as
+// UTF-8; a lone surrogate has no encoding and is dropped.
+// eslint-disable-next-line no-control-regex
+const ABOVE_LATIN_1 = /[^\u0000-\u00ff]/gu;
+
 /**
  * Make a request-derived value safe to hand to `Headers.set()`.
  *
  * Every value forwarded to the Prepr API comes from the visitor — query params,
  * cookies and inbound headers. The runtime `Headers` (undici under Node,
- * workerd on the edge) rejects CR/LF with a `TypeError` rather than sanitizing,
- * so passing one through took down the whole request with a 500 that any
- * visitor could trigger with a crafted URL.
+ * workerd on the edge) rejects CR/LF and any character above U+00FF with a
+ * `TypeError` rather than sanitizing, so passing one through would take down
+ * the whole request with a 500 that any visitor can trigger with a URL.
  *
  * Control characters are stripped rather than escaped: these are Prepr context
  * values (UTM tags, segment ids, a referrer), and none has a legitimate reason
@@ -83,9 +92,15 @@ function randomUUID(): string {
  * middleware.
  */
 function sanitizeHeaderValue(value: string): string {
-  // Stripping control characters is the entire point of this function.
-  // eslint-disable-next-line no-control-regex
-  const stripped = value.replace(/[\u0000-\u001f\u007f]/g, '');
+  const stripped = value
+    .replace(CONTROL_CHARACTERS, '')
+    .replace(ABOVE_LATIN_1, (char) => {
+      try {
+        return encodeURIComponent(char);
+      } catch {
+        return '';
+      }
+    });
   return stripped.length > MAX_HEADER_VALUE_LENGTH
     ? stripped.slice(0, MAX_HEADER_VALUE_LENGTH)
     : stripped;
@@ -174,6 +189,38 @@ export function processPreprRequest(
   return processFrameworkRequest(request, opts);
 }
 
+// For wrappers that write the computed headers back onto the request the
+// framework hands downstream (Astro, SvelteKit). Setting the computed values is
+// not enough: a `Prepr-*` header the client sent and the middleware did not
+// compute would stay on that request and reach the Prepr API. Only the wrappers
+// call this; it is not re-exported from any entry point.
+export function replacePreprHeaders(target: Headers, computed: Headers): void {
+  const inbound: string[] = [];
+  target.forEach((_value, key) => {
+    if (key.toLowerCase().startsWith('prepr-')) inbound.push(key);
+  });
+  for (const key of inbound) target.delete(key);
+  computed.forEach((value, key) => target.set(key, value));
+}
+
+// Adds headers to the response a framework handler returned. Some responses
+// have immutable headers (`Response.redirect`, a proxied `fetch` response), and
+// writing to those throws; they are copied into a new `Response` first. Only
+// the wrappers call this; it is not re-exported from any entry point.
+export function withResponseHeaders(
+  response: Response,
+  write: (headers: Headers) => void,
+): Response {
+  try {
+    write(response.headers);
+    return response;
+  } catch {
+    const copy = new Response(response.body, response);
+    write(copy.headers);
+    return copy;
+  }
+}
+
 // Same as `processPreprRequest`, plus the framework wrapper to report in
 // Prepr-Package. Only the wrappers call this; it is not re-exported from any
 // entry point, so the framework tag is never part of the public options.
@@ -214,8 +261,10 @@ export function processFrameworkRequest(
     .get('x-forwarded-proto')
     ?.split(',')[0]
     ?.trim();
+  // Compared case-insensitively: proxies do not normalize the value, and some
+  // send `HTTPS`.
   const isSecure = forwardedProto
-    ? forwardedProto === 'https'
+    ? forwardedProto.toLowerCase() === 'https'
     : url.protocol === 'https:';
   const crossSite: Pick<CookieSpec, 'sameSite' | 'secure'> = isSecure
     ? { sameSite: 'None', secure: true }
@@ -273,6 +322,11 @@ export function processFrameworkRequest(
       value: uid,
       maxAge: ONE_YEAR_SECONDS,
       path: '/',
+      // A preview runs inside the Prepr editor's cross-site iframe, where the
+      // browser drops a cookie without these attributes. Every preview request
+      // would then mint a new visitor id and create a new customer profile.
+      // Production cookies keep the browser defaults.
+      ...(opts?.preview ? crossSite : {}),
     });
     requestHeaders.set('Prepr-Customer-Id-Created', 'true');
   }
@@ -309,11 +363,12 @@ export function processFrameworkRequest(
   // Seed Prepr-Preview-Mode server-side when it is absent.
   //
   // The toolbar writes this cookie itself, but only as a side effect of a
-  // previewMode *transition*. Inside the editor's cross-site iframe that write
-  // used to be dropped by the browser, so the toolbar remounted as
-  // previewMode:false, the editor's `prepr:initVE` flipped it to true, and the
-  // resulting transition triggered a reload — over and over. Writing it here
-  // means the toolbar mounts already in preview mode and initVE is a no-op.
+  // previewMode *transition*. Inside the editor's cross-site iframe the
+  // browser can drop that write, and the toolbar would then remount as
+  // previewMode:false, the editor's `prepr:initVE` would flip it to true, and
+  // the resulting transition would reload the page — over and over. Writing it
+  // here means the toolbar mounts already in preview mode and initVE is a
+  // no-op.
   if (!isLivePreview && !requestCookies.has(COOKIE_PREVIEW_MODE)) {
     responseCookies.push({
       name: COOKIE_PREVIEW_MODE,

@@ -9,20 +9,29 @@ export type LivePath = Array<string | number>;
 export type SnapshotIndex = Map<string, LivePath[]>;
 
 /**
- * Record where every `_id`-carrying object lives in a GraphQL result. The
- * visited set guards against cycles in malformed input.
+ * Record where every `_id`-carrying object lives in a GraphQL result.
+ *
+ * An object referenced from several places (a normalized client cache hands
+ * out shared objects) is recorded at each of them: a patch clones along each
+ * path it writes, which splits the shared object, so every path must be
+ * written. Only objects on the current path are skipped, which guards against
+ * cycles in malformed input.
  */
 export function indexSnapshot(data: unknown): SnapshotIndex {
   const index: SnapshotIndex = new Map();
-  const visited = new WeakSet<object>();
+  const ancestors = new Set<object>();
   // Mutated during the walk; copied only when an item is recorded.
   const path: LivePath = [];
 
   function walk(node: unknown): void {
     if (node === null || typeof node !== 'object') return;
-    if (visited.has(node)) return;
-    visited.add(node);
+    if (ancestors.has(node)) return;
+    ancestors.add(node);
+    visit(node);
+    ancestors.delete(node);
+  }
 
+  function visit(node: object): void {
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
         path.push(i);
