@@ -4,9 +4,10 @@ export {
   type StegaController,
   type StegaControllerOptions,
 } from './scan';
-export { type StegaEditPayload } from './overlay';
+export { type StegaEditPayload } from './dom';
 export {
   createStegaAutoClean,
   type StegaAutoClean,
   type StegaAutoCleanOptions,
 } from './auto-clean';
+export { scrollToField, type ScrollToFieldRequest } from './scroll-to-field';

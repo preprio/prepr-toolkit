@@ -6,14 +6,14 @@ Monorepo for `@preprio/toolkit` — preview, visual editing, and A/B testing for
 
 - `packages/toolkit` — the published npm package. Only this ships; everything in it is public surface.
 - `examples/*` — one integration example per framework. Never in the release path; a broken example must not block a release.
-- Docs: [`packages/toolkit/README.md`](packages/toolkit/README.md) is the user-facing documentation (quick starts, API reference — keep it in sync with actual exports). [`README.md`](README.md) covers repo setup. [`RELEASING.md`](RELEASING.md) is the release walkthrough.
+- Docs: [`packages/toolkit/README.md`](packages/toolkit/README.md) is the entry point of the user-facing documentation (overview, quick start, live preview setup); [`packages/toolkit/docs/`](packages/toolkit/docs) holds the per-framework guides, configuration, API reference and troubleshooting — keep both in sync with actual exports. [`README.md`](README.md) covers repo setup. [`RELEASING.md`](RELEASING.md) is the release walkthrough.
 
 ## Workflow
 
 - **Work on `develop`.** `main` only moves through PRs from `develop`. Never commit directly to `main`.
-- **No CI on pushes or PRs.** The only automated checks run in the tag-triggered `Release` workflow. Run `pnpm check:all` locally before pushing — nothing else verifies your branch.
+- **CI runs on PRs and on pushes to `main`/`develop`** (`.github/workflows/ci.yml`): lint, format, typecheck, tests, e2e, and the example builds. Run `pnpm check:all` locally before pushing.
 - **Releases**: push a `v*` tag; the workflow lints, tests, builds, and publishes. The version lives in **two places** that must match: `packages/toolkit/package.json` and `packages/toolkit/src/version.ts`. Full process in [`RELEASING.md`](RELEASING.md).
-- Conventional-commit subjects (`fix:`, `feat:`, `chore:`) — release notes are generated from them.
+- Conventional-commit subjects (`fix:`, `feat:`, `chore:`) — release notes are generated from them. A change a consumer will notice also gets a line in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Commands
 

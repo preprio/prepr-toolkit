@@ -25,10 +25,13 @@ const externalSiblingComponents: Plugin = {
   name: 'external-sibling-components',
   setup(build) {
     const ext = build.initialOptions.format === 'cjs' ? '.cjs' : '.js';
-    build.onResolve({ filter: /^\.\/components(\.js)?$/ }, () => ({
-      path: `./components${ext}`,
-      external: true,
-    }));
+    build.onResolve(
+      { filter: /^\.\/(components|live|live-action)(\.js)?$/ },
+      (args) => ({
+        path: `${args.path.replace(/\.js$/, '')}${ext}`,
+        external: true,
+      }),
+    );
   },
 };
 
@@ -42,6 +45,11 @@ export default defineConfig([
       // a matching `./json-script` export, not just inlining into the barrel.
       'json-script': 'src/core/json-script.ts',
       'nextjs/components': 'src/nextjs/components.ts',
+      'nextjs/live': 'src/nextjs/live.ts',
+      // A `'use server'` module: Next only turns it into a server action
+      // when the directive sits on the file the client imports, so it is
+      // its own entry and `nextjs/live` imports it as a sibling.
+      'nextjs/live-action': 'src/nextjs/live-action.ts',
     },
     // No `clean` on any config here: tsup runs this array concurrently, so a
     // clean in one races the output of the others — it silently ate
@@ -49,6 +57,7 @@ export default defineConfig([
     // this config's wipe. `dist/` is cleared by the prebuild script instead.
     clean: false,
     external: ['next', 'react', 'react-dom'],
+    esbuildPlugins: [externalSiblingComponents],
   },
   {
     ...sharedOptions,
@@ -79,7 +88,7 @@ export default defineConfig([
     },
     outDir: 'dist/nextjs',
     clean: false,
-    // `./components` must stay a real import into the sibling file built above
+    // `./components` and `./live` must stay real imports into the sibling files built above
     // — NOT get inlined — otherwise esbuild dead-code-eliminates the
     // `'use client'` directive (esbuild only preserves a source directive on
     // its own entry file, not on files it inlines into another bundle), and
@@ -107,15 +116,25 @@ export default defineConfig([
   },
   {
     ...sharedOptions,
+    // Build-time helper for GraphQL Codegen; `graphql` comes from the
+    // consumer's codegen setup.
+    entry: { index: 'src/codegen/index.ts' },
+    outDir: 'dist/codegen',
+    clean: false,
+    external: ['graphql'],
+  },
+  {
+    ...sharedOptions,
     // Only the TS module is built here — the `.svelte` components ship as
     // source and are compiled by the *consumer's* Vite/Svelte pipeline (tsup
     // has no `.svelte` loader). Published verbatim via package.json's `files`
     // field, resolved via the `./sveltekit/components/*` export map entry.
-    entry: { index: 'src/sveltekit/index.ts' },
+    entry: { index: 'src/sveltekit/index.ts', live: 'src/sveltekit/live.ts' },
     outDir: 'dist/sveltekit',
     clean: false,
-    // Typed structurally against a minimal `SvelteKitRequestEvent` — nothing
-    // to externalize.
+    // Typed structurally against a minimal `SvelteKitRequestEvent`, and
+    // `live` writes out Svelte's store contract itself — nothing to
+    // externalize.
     external: [],
   },
   {
@@ -124,11 +143,11 @@ export default defineConfig([
     // and are compiled by the *consumer's* Vite/Vue pipeline (tsup has no
     // `.vue` loader). Published verbatim via package.json's `files` field,
     // resolved via the `./nuxt/components/*` export map entry.
-    entry: { index: 'src/nuxt/index.ts' },
+    entry: { index: 'src/nuxt/index.ts', live: 'src/nuxt/live.ts' },
     outDir: 'dist/nuxt',
     clean: false,
-    // Typed structurally against a minimal `H3EventLike` — nothing to
-    // externalize.
-    external: [],
+    // The server side is typed structurally against a minimal `H3EventLike`;
+    // `live` uses Vue's reactivity, which comes from the consumer's app.
+    external: ['vue'],
   },
 ]);

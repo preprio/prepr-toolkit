@@ -249,3 +249,30 @@ describe('server helpers (SvelteKit re-exports)', () => {
     }
   });
 });
+
+describe('preprHandle with hostile or unusual requests', () => {
+  it('removes client-sent Prepr-* headers from event.request', async () => {
+    const request = makeRequest('https://example.com/', {
+      headers: { 'Prepr-Segments': 'spoofed', 'Prepr-Visitor-IP': '1.2.3.4' },
+    });
+    const event = { request, locals: {} as Record<string, unknown> };
+
+    await preprHandle()({ event, resolve: async () => new Response('ok') });
+
+    expect(request.headers.get('Prepr-Segments')).toBeNull();
+    expect(request.headers.get('Prepr-Visitor-IP')).toBeNull();
+  });
+
+  it('sets the visitor cookie on a redirect, whose headers are immutable', async () => {
+    const request = makeRequest('https://example.com/');
+
+    const response = await preprHandle()({
+      event: { request, locals: {} },
+      resolve: async () => Response.redirect('https://example.com/next', 302),
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://example.com/next');
+    expect(response.headers.get('set-cookie')).toMatch(/__prepr_uid=/);
+  });
+});

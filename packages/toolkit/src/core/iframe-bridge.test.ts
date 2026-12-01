@@ -4,7 +4,9 @@ import { createToolbarStore } from './store';
 
 /** Deliver a message event as if it came from `origin`. */
 function postFrom(origin: string, data: unknown): void {
-  window.dispatchEvent(new MessageEvent('message', { data, origin }));
+  window.dispatchEvent(
+    new MessageEvent('message', { data, origin, source: window.parent }),
+  );
 }
 
 const EDITOR = 'https://editor.prepr.io';
@@ -106,6 +108,28 @@ describe('createIframeBridge — editor origin validation', () => {
     b.stop();
   });
 
+  it("accepts any editor origin, local http included, when the allowlist is ['*']", () => {
+    const s = createToolbarStore();
+    const b = createIframeBridge(s, { allowedEditorOrigins: ['*'] });
+    b.start();
+
+    postFrom('http://acme.localhost:8000', { event: 'prepr:initVE' });
+    expect(s.get().previewMode).toBe(true);
+    b.stop();
+  });
+
+  it("still rejects an opaque 'null' origin under ['*']", () => {
+    const s = createToolbarStore();
+    const b = createIframeBridge(s, { allowedEditorOrigins: ['*'] });
+    b.start();
+
+    // A sandboxed frame reports origin "null", which postMessage cannot
+    // target — trusting it would make every outbound event throw.
+    postFrom('null', { event: 'prepr:initVE' });
+    expect(s.get().previewMode).toBe(false);
+    b.stop();
+  });
+
   // The deliberate split: `features.editMode` gates the site's own
   // click-to-edit, not the CMS driving its own preview iframe.
   it('still activates edit mode when the site disabled its own edit mode', () => {
@@ -132,6 +156,133 @@ describe('createIframeBridge — editor origin validation', () => {
       ),
     ).toBe(false);
     spy.mockRestore();
+  });
+});
+
+describe('createIframeBridge — prepr:scrollToField', () => {
+  const FIELD = 'sections.items.000.items.value';
+
+  it('forwards the requested field and content item to the handler', () => {
+    const onScrollToField = vi.fn();
+    const bridge = createIframeBridge(null, { onScrollToField });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(EDITOR, {
+      event: 'prepr:scrollToField',
+      field: FIELD,
+      id: 'item-1',
+    });
+
+    expect(onScrollToField).toHaveBeenCalledWith({
+      field: FIELD,
+      id: 'item-1',
+    });
+    bridge.stop();
+  });
+
+  it('forwards the id-based path and drops a non-string one', () => {
+    const onScrollToField = vi.fn();
+    const bridge = createIframeBridge(null, { onScrollToField });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(EDITOR, {
+      event: 'prepr:scrollToField',
+      field: FIELD,
+      fieldById: 'sections.items.new-1.items.value',
+    });
+    postFrom(EDITOR, {
+      event: 'prepr:scrollToField',
+      field: FIELD,
+      fieldById: { nope: true },
+    });
+
+    expect(onScrollToField).toHaveBeenNthCalledWith(1, {
+      field: FIELD,
+      fieldById: 'sections.items.new-1.items.value',
+    });
+    expect(onScrollToField).toHaveBeenNthCalledWith(2, { field: FIELD });
+    bridge.stop();
+  });
+
+  it('forwards an integer block and drops any other block value', () => {
+    const onScrollToField = vi.fn();
+    const bridge = createIframeBridge(null, { onScrollToField });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(EDITOR, {
+      event: 'prepr:scrollToField',
+      field: 'content.3',
+      block: 2,
+    });
+    postFrom(EDITOR, {
+      event: 'prepr:scrollToField',
+      field: 'content.3',
+      block: '2',
+    });
+
+    expect(onScrollToField).toHaveBeenNthCalledWith(1, {
+      field: 'content.3',
+      id: undefined,
+      block: 2,
+    });
+    expect(onScrollToField.mock.calls[1][0].block).toBeUndefined();
+    bridge.stop();
+  });
+
+  it('ignores the request from an untrusted origin', () => {
+    const onScrollToField = vi.fn();
+    const bridge = createIframeBridge(null, { onScrollToField });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(ATTACKER, { event: 'prepr:scrollToField', field: FIELD });
+
+    expect(onScrollToField).not.toHaveBeenCalled();
+    bridge.stop();
+  });
+
+  it('ignores the request before the editor handshake completes', () => {
+    const onScrollToField = vi.fn();
+    const bridge = createIframeBridge(null, { onScrollToField });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:scrollToField', field: FIELD });
+
+    expect(onScrollToField).not.toHaveBeenCalled();
+    bridge.stop();
+  });
+
+  it('ignores a request whose field is missing or not a string', () => {
+    const onScrollToField = vi.fn();
+    const bridge = createIframeBridge(null, { onScrollToField });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(EDITOR, { event: 'prepr:scrollToField' });
+    postFrom(EDITOR, { event: 'prepr:scrollToField', field: 42 });
+    postFrom(EDITOR, { event: 'prepr:scrollToField', field: FIELD, id: 42 });
+
+    expect(onScrollToField).not.toHaveBeenCalled();
+    bridge.stop();
+  });
+
+  it('survives a handler that throws, so one bad scroll cannot break the bridge', () => {
+    const onScrollToField = vi.fn(() => {
+      throw new Error('boom');
+    });
+    const bridge = createIframeBridge(null, { onScrollToField });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    expect(() =>
+      postFrom(EDITOR, { event: 'prepr:scrollToField', field: FIELD }),
+    ).not.toThrow();
+
+    expect(onScrollToField).toHaveBeenCalled();
+    bridge.stop();
   });
 });
 
@@ -172,5 +323,301 @@ describe('createIframeBridge — loaded payload', () => {
 
     expect(loaded).toBeDefined();
     expect(loaded).not.toHaveProperty('features');
+  });
+});
+
+describe('createIframeBridge — handshake item id', () => {
+  it('passes the content item open in the editor to the handshake handler', () => {
+    const onHandshake = vi.fn();
+    const bridge = createIframeBridge(null, { onHandshake });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE', itemId: 'item-1' });
+
+    expect(onHandshake).toHaveBeenCalledWith({ itemId: 'item-1' });
+    bridge.stop();
+  });
+
+  it('reports no item for an editor that sends none or sends a non-string', () => {
+    for (const itemId of [undefined, '', 42, { id: 'x' }]) {
+      const onHandshake = vi.fn();
+      const bridge = createIframeBridge(null, { onHandshake });
+      bridge.start();
+      postFrom(EDITOR, { event: 'prepr:initVE', itemId });
+      expect(onHandshake).toHaveBeenCalledWith({});
+      bridge.stop();
+    }
+  });
+
+  it('ignores the item id from an untrusted origin', () => {
+    const onHandshake = vi.fn();
+    const bridge = createIframeBridge(null, { onHandshake });
+    bridge.start();
+
+    postFrom(ATTACKER, { event: 'prepr:initVE', itemId: 'item-1' });
+
+    expect(onHandshake).not.toHaveBeenCalled();
+    bridge.stop();
+  });
+
+  it('survives a handshake handler that throws', () => {
+    const store = createToolbarStore();
+    const onScrollToField = vi.fn();
+    const bridge = createIframeBridge(store, {
+      onScrollToField,
+      onHandshake: () => {
+        throw new Error('boom');
+      },
+    });
+    bridge.start();
+
+    postFrom(EDITOR, { event: 'prepr:initVE', itemId: 'item-1' });
+    postFrom(EDITOR, { event: 'prepr:scrollToField', field: 'title' });
+
+    expect(store.get().editMode).toBe(true);
+    expect(onScrollToField).toHaveBeenCalled();
+    bridge.stop();
+  });
+});
+
+describe('createIframeBridge — editor interface language', () => {
+  it('passes a supported uiLocale to the handshake handler', () => {
+    for (const uiLocale of ['en', 'nl', 'fr', 'de']) {
+      const onHandshake = vi.fn();
+      const bridge = createIframeBridge(null, { onHandshake });
+      bridge.start();
+      postFrom(EDITOR, { event: 'prepr:initVE', uiLocale });
+      expect(onHandshake).toHaveBeenCalledWith({ uiLocale });
+      bridge.stop();
+    }
+  });
+
+  it('drops a uiLocale the toolkit has no translations for', () => {
+    for (const uiLocale of ['es', 'EN', 'en-GB', '', 42, null, { en: true }]) {
+      const onHandshake = vi.fn();
+      const bridge = createIframeBridge(null, { onHandshake });
+      bridge.start();
+      postFrom(EDITOR, { event: 'prepr:initVE', itemId: 'item-1', uiLocale });
+      expect(onHandshake).toHaveBeenCalledWith({ itemId: 'item-1' });
+      bridge.stop();
+    }
+  });
+});
+
+describe('createIframeBridge — references', () => {
+  it('passes the editor reference list on the handshake, dropping malformed entries', () => {
+    const onHandshake = vi.fn();
+    const bridge = createIframeBridge(null, { onHandshake });
+    bridge.start();
+    postFrom(EDITOR, {
+      event: 'prepr:initVE',
+      itemId: 'post-1',
+      referencedIds: [{ id: 'person-1', field: 'author' }, { id: 7 }, null],
+    });
+    expect(onHandshake).toHaveBeenCalledWith({
+      itemId: 'post-1',
+      referencedIds: [{ id: 'person-1', field: 'author' }],
+    });
+    bridge.stop();
+  });
+
+  it('forwards prepr:references from the editor origin only', () => {
+    const onReferences = vi.fn();
+    const bridge = createIframeBridge(null, { onReferences });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(ATTACKER, {
+      event: 'prepr:references',
+      referencedIds: [{ id: 'x', field: 'y' }],
+    });
+    postFrom(EDITOR, {
+      event: 'prepr:references',
+      referencedIds: [{ id: 'person-1', field: 'author' }],
+    });
+    expect(onReferences).toHaveBeenCalledTimes(1);
+    expect(onReferences).toHaveBeenCalledWith(
+      [{ id: 'person-1', field: 'author' }],
+      undefined,
+    );
+    bridge.stop();
+  });
+});
+
+describe('createIframeBridge — prepr:itemChanged', () => {
+  it('reports a save from the editor origin only', () => {
+    const onItemChanged = vi.fn();
+    const bridge = createIframeBridge(null, { onItemChanged });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(ATTACKER, { event: 'prepr:itemChanged', itemId: 'x' });
+    postFrom(EDITOR, { event: 'prepr:itemChanged', itemId: 42 });
+    postFrom(EDITOR, { event: 'prepr:itemChanged', itemId: 'item-1' });
+    expect(onItemChanged).toHaveBeenCalledTimes(1);
+    expect(onItemChanged).toHaveBeenCalledWith('item-1');
+    bridge.stop();
+  });
+});
+
+describe('createIframeBridge — assets', () => {
+  const asset = { key: 'https://a.io/id1/{format}/f.jpg', field: 'image' };
+
+  it('passes the asset list on the handshake and on prepr:references', () => {
+    const onHandshake = vi.fn();
+    const onAssets = vi.fn();
+    const bridge = createIframeBridge(null, { onHandshake, onAssets });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE', assets: [asset] });
+    expect(onHandshake).toHaveBeenCalledWith({ assets: [asset] });
+    postFrom(EDITOR, {
+      event: 'prepr:references',
+      assets: [{ ...asset, entryId: 'a-1' }],
+    });
+    expect(onAssets).toHaveBeenCalledWith([{ ...asset, entryId: 'a-1' }]);
+    bridge.stop();
+  });
+
+  it('keeps working for editors that send no asset list', () => {
+    const onHandshake = vi.fn();
+    const onAssets = vi.fn();
+    const onReferences = vi.fn();
+    const bridge = createIframeBridge(null, {
+      onHandshake,
+      onAssets,
+      onReferences,
+    });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE', itemId: 'post-1' });
+    postFrom(EDITOR, { event: 'prepr:references', referencedIds: [] });
+    expect(onHandshake).toHaveBeenCalledWith({ itemId: 'post-1' });
+    expect(onAssets).not.toHaveBeenCalled();
+    expect(onReferences).toHaveBeenCalledTimes(1);
+    bridge.stop();
+  });
+
+  it('drops hostile asset entries and bounds the list', () => {
+    const onHandshake = vi.fn();
+    const bridge = createIframeBridge(null, { onHandshake });
+    bridge.start();
+    const polluted = JSON.parse(
+      '{"key":"https://a.io/id2/{format}/g.jpg","field":"x","__proto__":{"evil":1}}',
+    );
+    postFrom(EDITOR, {
+      event: 'prepr:initVE',
+      assets: [
+        null,
+        7,
+        'https://a.io/id1/f.jpg',
+        { key: 1, field: 'image' },
+        { key: asset.key, field: { toString: () => 'image' } },
+        { key: 'x'.repeat(3000), field: 'image' },
+        { key: asset.key, field: '' },
+        { ...asset, entryId: 42 },
+        polluted,
+        ...Array.from({ length: 600 }, () => asset),
+      ],
+    });
+    const { assets } = onHandshake.mock.calls[0][0];
+    expect(assets).toHaveLength(500 - 7);
+    expect(assets[0]).toEqual(asset);
+    expect(assets[1]).toEqual({ key: polluted.key, field: 'x' });
+    expect(({} as Record<string, unknown>).evil).toBeUndefined();
+    bridge.stop();
+  });
+
+  it('ignores a non-array asset list and asset lists from other origins', () => {
+    const onHandshake = vi.fn();
+    const onAssets = vi.fn();
+    const bridge = createIframeBridge(null, { onHandshake, onAssets });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE', assets: { 0: asset } });
+    expect(onHandshake).toHaveBeenCalledWith({});
+    postFrom(ATTACKER, { event: 'prepr:references', assets: [asset] });
+    expect(onAssets).not.toHaveBeenCalled();
+    bridge.stop();
+  });
+
+  it('survives an assets handler that throws', () => {
+    const onAssets = vi.fn(() => {
+      throw new Error('boom');
+    });
+    const onReferences = vi.fn();
+    const bridge = createIframeBridge(null, { onAssets, onReferences });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(EDITOR, {
+      event: 'prepr:references',
+      referencedIds: [],
+      assets: [asset],
+    });
+    expect(onReferences).toHaveBeenCalledTimes(1);
+    bridge.stop();
+  });
+});
+
+describe('createIframeBridge — navigation guard', () => {
+  it('passes the opt-in through the handshake only when it is exactly true', () => {
+    const onHandshake = vi.fn();
+    const bridge = createIframeBridge(null, { onHandshake });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE', navigationGuard: true });
+    expect(onHandshake).toHaveBeenCalledWith({ navigationGuard: true });
+    bridge.stop();
+
+    const other = vi.fn();
+    const second = createIframeBridge(null, { onHandshake: other });
+    second.start();
+    postFrom(EDITOR, { event: 'prepr:initVE', navigationGuard: 'yes' });
+    expect(other).toHaveBeenCalledWith({});
+    second.stop();
+  });
+
+  it('forwards prepr:allowNavigation from the editor', () => {
+    const onAllowNavigation = vi.fn();
+    const bridge = createIframeBridge(null, { onAllowNavigation });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(EDITOR, {
+      event: 'prepr:allowNavigation',
+      href: 'https://site.example/pricing',
+    });
+    expect(onAllowNavigation).toHaveBeenCalledWith(
+      'https://site.example/pricing',
+    );
+    bridge.stop();
+  });
+
+  it('ignores prepr:allowNavigation from another origin, before the handshake, or without a string href', () => {
+    const onAllowNavigation = vi.fn();
+    const bridge = createIframeBridge(null, { onAllowNavigation });
+    bridge.start();
+    postFrom(EDITOR, { event: 'prepr:allowNavigation', href: '/a' });
+    postFrom(EDITOR, { event: 'prepr:initVE' });
+    postFrom(ATTACKER, { event: 'prepr:allowNavigation', href: '/b' });
+    postFrom(EDITOR, { event: 'prepr:allowNavigation', href: 42 });
+    postFrom(EDITOR, { event: 'prepr:allowNavigation', href: '' });
+    postFrom(EDITOR, {
+      event: 'prepr:allowNavigation',
+      href: `/${'x'.repeat(9000)}`,
+    });
+    expect(onAllowNavigation).not.toHaveBeenCalled();
+    bridge.stop();
+  });
+
+  it('ignores an allowed origin that is not the framing window', () => {
+    const store = createToolbarStore();
+    const bridge = createIframeBridge(store);
+    bridge.start();
+
+    // A popup or sibling frame on an allowed origin: right origin, wrong window.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { event: 'prepr:initVE', editMode: true },
+        origin: EDITOR,
+        source: {} as MessageEventSource,
+      }),
+    );
+
+    expect(store.get().previewMode).toBe(false);
+    bridge.stop();
   });
 });

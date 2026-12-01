@@ -1,6 +1,8 @@
 import {
   processFrameworkRequest,
+  replacePreprHeaders,
   serializeCookie,
+  withResponseHeaders,
   type PreprMiddlewareOptions,
 } from '../core/middleware';
 
@@ -55,9 +57,7 @@ export function preprHandle(options?: PreprMiddlewareOptions): Handle {
       'sveltekit',
     );
 
-    requestHeaders.forEach((value, key) => {
-      event.request.headers.set(key, value);
-    });
+    replacePreprHeaders(event.request.headers, requestHeaders);
 
     if (event.locals) {
       event.locals[PREPR_LOCALS_KEY] = requestHeaders;
@@ -66,11 +66,11 @@ export function preprHandle(options?: PreprMiddlewareOptions): Handle {
     const response = await resolve(event);
 
     // `.append`, not `.set` — each cookie needs its own Set-Cookie header.
-    for (const cookie of responseCookies) {
-      response.headers.append('Set-Cookie', serializeCookie(cookie));
-    }
-
-    return response;
+    return withResponseHeaders(response, (headers) => {
+      for (const cookie of responseCookies) {
+        headers.append('Set-Cookie', serializeCookie(cookie));
+      }
+    });
   };
 }
 

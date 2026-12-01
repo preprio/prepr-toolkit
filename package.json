@@ -6,7 +6,7 @@
     "build": "turbo build --filter='./packages/*'",
     "test": "turbo test --filter='./packages/*'",
     "typecheck": "turbo typecheck --filter='./packages/*'",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "build:examples": "turbo build --filter='./examples/*'",
     "typecheck:examples": "turbo typecheck --filter='./examples/*'",
     "check:all": "turbo build test typecheck && pnpm lint && pnpm format:check",
@@ -15,7 +15,6 @@
     "preflight:tag": "node scripts/preflight-tag.mjs"
   },
   "devDependencies": {
-    "@changesets/cli": "2.31.1",
     "@eslint/js": "^10.0.1",
     "eslint": "^9.39.5",
     "eslint-config-prettier": "^10.1.8",

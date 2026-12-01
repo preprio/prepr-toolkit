@@ -3,6 +3,9 @@ import { vercelStegaCombine, vercelStegaSplit } from '@vercel/stega';
 
 import { createStegaController, stegaClean } from './index';
 
+const nextFrame = (): Promise<void> =>
+  new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
 // visible text carrying a hidden { origin, href } payload
 function encode(
   visible: string,
@@ -44,7 +47,7 @@ describe('createStegaController', () => {
     document.body.innerHTML = '';
   });
 
-  it('start() injects a single <style data-prepr-stega> tag with the page-level classes', () => {
+  it('start() injects a single <style data-prepr-stega> tag marking encoded elements', () => {
     const controller = createStegaController({ onEdit: vi.fn() });
     controller.start();
 
@@ -52,13 +55,25 @@ describe('createStegaController', () => {
     expect(styles.length).toBe(1);
 
     const css = styles[0]!.textContent ?? '';
-    expect(css).toContain('.prepr-overlay');
-    expect(css).toContain('.prepr-tooltip');
-    expect(css).toContain('.prepr-proximity-highlight');
-    expect(css).toContain('10000');
-    expect(css).toContain('10001');
+    expect(css).toContain('[data-prepr-encoded]');
+    expect(css).toContain('outline');
+    // Never shifts the site's layout or overrides its animations.
+    expect(css).not.toContain('position');
+    expect(css).not.toMatch(/animation|transition/);
 
     controller.stop();
+  });
+
+  it('start() mounts the hover chrome in a shadow root with a clickable label', () => {
+    const controller = createStegaController({ onEdit: vi.fn() });
+    controller.start();
+
+    const host = document.querySelector('prepr-visual-editor');
+    expect(host?.shadowRoot).toBeTruthy();
+    expect(host?.hasAttribute('data-label-action')).toBe(true);
+
+    controller.stop();
+    expect(document.querySelector('prepr-visual-editor')).toBeNull();
   });
 
   it('start() scans the DOM and tags a planted stega-encoded node', () => {
@@ -79,7 +94,7 @@ describe('createStegaController', () => {
     controller.stop();
   });
 
-  it('stop() removes the injected style tag, overlay/tooltip and clears data attributes', () => {
+  it('stop() removes the injected style tag and hover chrome', () => {
     const p = document.createElement('p');
     p.textContent = encode('Editable heading');
     document.body.appendChild(p);
@@ -89,9 +104,44 @@ describe('createStegaController', () => {
     controller.stop();
 
     expect(document.querySelectorAll('style[data-prepr-stega]').length).toBe(0);
-    expect(document.querySelectorAll('.prepr-overlay').length).toBe(0);
-    expect(document.querySelectorAll('.prepr-tooltip').length).toBe(0);
-    expect(document.querySelectorAll('[data-prepr-encoded]').length).toBe(0);
+    expect(document.querySelector('prepr-visual-editor')).toBeNull();
+  });
+
+  it('keeps elements editable when edit mode is turned off and on again after auto-clean stripped the page', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+    const p = document.createElement('p');
+    p.textContent = encode(
+      'Editable heading',
+      'https://edit.example.com/content/edit/entity-1?field=meta_title',
+    );
+    document.body.appendChild(p);
+    vi.spyOn(p, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(40, 100, 300, 32),
+    );
+    const autoClean = createStegaAutoClean();
+    autoClean.start();
+    expect(p.textContent).toBe('Editable heading');
+
+    const onEdit = vi.fn();
+    const controller = createStegaController({ onEdit });
+    controller.start();
+    controller.stop();
+    controller.start();
+
+    p.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    await nextFrame();
+    await nextFrame();
+    const shadow = document.querySelector('prepr-visual-editor')!.shadowRoot!;
+    shadow.querySelector<HTMLElement>('.box.hover .label')!.click();
+    expect(onEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        href: 'https://edit.example.com/content/edit/entity-1?field=meta_title',
+        field: 'meta_title',
+      }),
+    );
+
+    controller.stop();
+    autoClean.stop();
   });
 
   it('does not tag plain (non-encoded) text nodes', () => {
@@ -107,62 +157,105 @@ describe('createStegaController', () => {
     controller.stop();
   });
 
-  it('fires onEdit with the decoded { href, origin } payload when the tooltip is clicked', () => {
+  it('hovering an encoded element labels it with its field and the label click fires onEdit', async () => {
     const p = document.createElement('p');
-    p.textContent = encode('Editable heading');
+    p.textContent = encode(
+      'Editable heading',
+      'https://edit.example.com/content/edit/entity-1?field=meta_title',
+    );
     document.body.appendChild(p);
+    vi.spyOn(p, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(40, 100, 300, 32),
+    );
 
     const onEdit = vi.fn();
     const controller = createStegaController({ onEdit });
     controller.start();
 
-    // mousemove is what makes the tooltip visible
-    p.dispatchEvent(
-      new MouseEvent('mousemove', { bubbles: true, clientX: 5, clientY: 5 }),
-    );
+    p.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    await nextFrame();
+    await nextFrame();
 
-    const tooltip = document.querySelector('.prepr-tooltip') as HTMLElement;
-    expect(tooltip).toBeTruthy();
+    const shadow = document.querySelector('prepr-visual-editor')!.shadowRoot!;
+    const hover = shadow.querySelector<HTMLElement>('.box.hover')!;
+    expect(hover.hasAttribute('data-visible')).toBe(true);
+    const label = hover.querySelector<HTMLElement>('.label')!;
+    expect(label.textContent).toBe('Meta title');
 
-    tooltip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-
+    label.click();
     expect(onEdit).toHaveBeenCalledWith({
-      href: 'https://edit.example.com/entry/123',
+      href: 'https://edit.example.com/content/edit/entity-1?field=meta_title',
       origin: 'https://cms.example.com',
+      id: 'entity-1',
+      field: 'meta_title',
+      locale: undefined,
     });
+    // Clicking the element itself is left to the page.
+    onEdit.mockClear();
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onEdit).not.toHaveBeenCalled();
 
     controller.stop();
   });
 
-  it('tooltip: false — no overlay/tooltip chrome, cursor-only styles, clicking the element fires onEdit', () => {
+  it('keeps the hover while the pointer is on the label, and ends it off any encoded element', async () => {
     const p = document.createElement('p');
     p.textContent = encode('Editable heading');
-    p.setAttribute('data-prepr-id', 'entity-1');
-    p.setAttribute('data-prepr-field', 'heading');
+    const plain = document.createElement('div');
+    document.body.append(p, plain);
+    vi.spyOn(p, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(40, 100, 300, 32),
+    );
+
+    const controller = createStegaController({ onEdit: vi.fn() });
+    controller.start();
+    const host = document.querySelector('prepr-visual-editor')!;
+    const hover = host.shadowRoot!.querySelector<HTMLElement>('.box.hover')!;
+
+    p.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    await nextFrame();
+    await nextFrame();
+    expect(hover.hasAttribute('data-visible')).toBe(true);
+
+    // Events from inside the shadow root reach the page retargeted to its host.
+    host.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    await nextFrame();
+    expect(hover.hasAttribute('data-visible')).toBe(true);
+
+    plain.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    await nextFrame();
+    await nextFrame();
+    expect(hover.hasAttribute('data-visible')).toBe(false);
+
+    controller.stop();
+  });
+
+  it('tooltip: false — no hover chrome or marks, cursor-only styles, clicking the element fires onEdit', () => {
+    const p = document.createElement('p');
+    // id, field, and locale are parsed out of the encoded edit URL, so the
+    // click payload carries them without the page setting any attribute.
+    p.textContent = encode(
+      'Editable heading',
+      'https://edit.example.com/content/edit/entity-1?field=heading&locale=en-GB',
+    );
     document.body.appendChild(p);
 
     const onEdit = vi.fn();
     const controller = createStegaController({ onEdit, tooltip: false });
     controller.start();
 
-    expect(document.querySelector('.prepr-overlay')).toBeNull();
-    expect(document.querySelector('.prepr-tooltip')).toBeNull();
+    expect(document.querySelector('prepr-visual-editor')).toBeNull();
     const style = document.querySelector('style[data-prepr-stega]');
-    expect(style?.textContent).toContain('cursor:pointer');
-
-    p.dispatchEvent(
-      new MouseEvent('mousemove', { bubbles: true, clientX: 5, clientY: 5 }),
-    );
-    expect(document.querySelector('.prepr-proximity-highlight')).toBeNull();
-    expect(p.classList.contains('prepr-overlay-active')).toBe(false);
+    expect(style?.textContent).toBe('[data-prepr-encoded]{cursor:pointer}');
 
     p.dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
     expect(onEdit).toHaveBeenCalledWith({
-      href: 'https://edit.example.com/entry/123',
+      href: 'https://edit.example.com/content/edit/entity-1?field=heading&locale=en-GB',
       origin: 'https://cms.example.com',
       id: 'entity-1',
       field: 'heading',
+      locale: 'en-GB',
     });
 
     controller.stop();
@@ -203,6 +296,37 @@ describe('createStegaAutoClean', () => {
     document.body.innerHTML = '';
   });
 
+  it('keeps a site-set previewAttrs target when encoded text inside it resolves to it', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+    document.body.innerHTML = '';
+    // A product card tagged by the site, holding an encoded badge whose
+    // `data-prepr-edit-target` makes the card its overlay target.
+    const card = document.createElement('article');
+    card.setAttribute('data-prepr-edit-target', '');
+    card.setAttribute('data-prepr-encoded', '');
+    card.setAttribute('data-prepr-id', 'page-1');
+    card.setAttribute('data-prepr-field', 'content.items.006.items.products');
+    const badge = document.createElement('span');
+    badge.textContent = encode(
+      'From the range',
+      'https://edit.example.com/content/edit/page-1?field=content.items.006.items.label',
+    );
+    card.appendChild(badge);
+    document.body.appendChild(card);
+
+    const autoClean = createStegaAutoClean();
+    autoClean.start();
+
+    expect(badge.textContent).toBe('From the range');
+    expect(card.getAttribute('data-prepr-field')).toBe(
+      'content.items.006.items.products',
+    );
+    expect(card.hasAttribute('data-prepr-href')).toBe(false);
+
+    autoClean.stop();
+    document.body.innerHTML = '';
+  });
+
   it('leaves plain text alone', async () => {
     const { createStegaAutoClean } = await import('./auto-clean');
     document.body.innerHTML = '';
@@ -231,6 +355,25 @@ describe('createStegaAutoClean document.title', () => {
     autoClean.start();
 
     expect(document.title).toBe('Homepage');
+    autoClean.stop();
+  });
+
+  it('strips a title set later by client-side navigation', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+    document.body.innerHTML = '<main id="main"></main>';
+    document.title = 'Homepage';
+
+    const autoClean = createStegaAutoClean();
+    autoClean.start();
+
+    // A router swaps the page content and sets the new page's title.
+    const heading = document.createElement('h1');
+    heading.textContent = encode('Pricing');
+    document.getElementById('main')!.appendChild(heading);
+    document.title = encode('Pricing');
+
+    await vi.waitFor(() => expect(heading.textContent).toBe('Pricing'));
+    expect(document.title).toBe('Pricing');
     autoClean.stop();
   });
 });
@@ -278,6 +421,95 @@ describe('stega auto-clean reveals hidden content', () => {
       'https://edit.example.com/entry/123',
     );
 
+    autoClean.stop();
+  });
+
+  it('still tags a hidden node after the cleaner is stopped and started again', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+
+    document.body.innerHTML = `<nav><div id="panel"><a id="item">${encode('Digital leaders')}</a></div></nav>`;
+    const item = document.getElementById('item')!;
+    let open = false;
+    vi.spyOn(item, 'getClientRects').mockImplementation(
+      () => (open ? [{}] : []) as unknown as DOMRectList,
+    );
+
+    // React StrictMode mounts, unmounts and remounts the preview: the first
+    // instance strips the text, so the second one finds nothing to decode.
+    const first = createStegaAutoClean();
+    first.start();
+    first.stop();
+    const second = createStegaAutoClean();
+    second.start();
+
+    open = true;
+    document.getElementById('panel')!.setAttribute('style', 'display:block');
+
+    await vi.waitFor(() =>
+      expect(item.hasAttribute('data-prepr-encoded')).toBe(true),
+    );
+
+    second.stop();
+  });
+
+  it('tags a node revealed by a viewport resize', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+
+    // A desktop-only nav (`hidden lg:flex`) loaded in a narrow frame: widening
+    // the viewport reveals it through a media query, without any DOM mutation.
+    document.body.innerHTML = `<nav><a id="item">${encode('Pricing')}</a></nav>`;
+    const item = document.getElementById('item')!;
+    let wide = false;
+    vi.spyOn(item, 'getClientRects').mockImplementation(
+      () => (wide ? [{}] : []) as unknown as DOMRectList,
+    );
+
+    const autoClean = createStegaAutoClean();
+    autoClean.start();
+    expect(item.hasAttribute('data-prepr-encoded')).toBe(false);
+
+    wide = true;
+    window.dispatchEvent(new Event('resize'));
+
+    await vi.waitFor(() =>
+      expect(item.hasAttribute('data-prepr-encoded')).toBe(true),
+    );
+
+    autoClean.stop();
+  });
+});
+
+describe('stega auto-clean hidden-node retries', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
+  });
+
+  it('checks hidden nodes at most once per frame while styles keep changing', async () => {
+    const { createStegaAutoClean } = await import('./auto-clean');
+
+    document.body.innerHTML = `<div id="anim"></div><a id="item">${encode('Pricing')}</a>`;
+    const item = document.getElementById('item')!;
+    const rects = vi
+      .spyOn(item, 'getClientRects')
+      .mockReturnValue([] as unknown as DOMRectList);
+
+    const autoClean = createStegaAutoClean();
+    autoClean.start();
+    rects.mockClear();
+
+    // An animation toggling a class on every tick: each toggle is its own
+    // mutation batch with no text in it.
+    const anim = document.getElementById('anim')!;
+    for (let i = 0; i < 10; i++) {
+      anim.className = `step-${i}`;
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await nextFrame();
+
+    expect(rects.mock.calls.length).toBeGreaterThan(0);
+    expect(rects.mock.calls.length).toBeLessThanOrEqual(2);
     autoClean.stop();
   });
 });
