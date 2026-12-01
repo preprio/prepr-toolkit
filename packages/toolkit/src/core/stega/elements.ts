@@ -1,3 +1,4 @@
+import { ATTR_ENCODED, ENCODED_SELECTOR } from '../constants';
 import { createScopedLogger } from '../utils';
 import { decodeStega, type StegaDecodedData } from './clean';
 import {
@@ -14,11 +15,12 @@ type DecodeFn = (str: string | null) => StegaDecodedData | null;
 /**
  * Detects stega-encoded text nodes and tags their parent elements, keeping the
  * set current via a debounced MutationObserver. Call `scanDocument()` +
- * `setupMutationObserver()` to start, `cleanup()` to stop.
+ * `setupMutationObserver()` to start, `disconnect()` to stop.
  */
 export class StegaElements {
   private elements: NodeListOf<Element> | undefined;
   private observer: MutationObserver | null = null;
+  private rescanTimer: ReturnType<typeof setTimeout> | null = null;
   private decode: DecodeFn;
 
   constructor(decode: DecodeFn = decodeStega) {
@@ -27,7 +29,7 @@ export class StegaElements {
 
   getElements(): NodeListOf<Element> {
     if (!this.elements) {
-      this.elements = document.querySelectorAll('[data-prepr-encoded]');
+      this.elements = document.querySelectorAll(ENCODED_SELECTOR);
     }
     return this.elements;
   }
@@ -37,7 +39,7 @@ export class StegaElements {
     const decoded = this.decode(node.textContent);
     if (!decoded?.href) return false;
     const target = resolveEditTarget(node);
-    if (!target || target.hasAttribute('data-prepr-encoded')) return false;
+    if (!target || target.hasAttribute(ATTR_ENCODED)) return false;
     tagEncodedElement(target, decoded);
     return true;
   }
@@ -57,7 +59,7 @@ export class StegaElements {
    */
   scanDocument(skipIfTagged = false): void {
     if (skipIfTagged) {
-      const existing = document.querySelectorAll('[data-prepr-encoded]');
+      const existing = document.querySelectorAll(ENCODED_SELECTOR);
       if (existing.length > 0) {
         this.elements = existing;
         return;
@@ -70,17 +72,14 @@ export class StegaElements {
     });
 
     debug.log('document scan complete, encoded', encodedCount, 'elements');
-    this.elements = document.querySelectorAll('[data-prepr-encoded]');
+    this.elements = document.querySelectorAll(ENCODED_SELECTOR);
   }
 
   /** `onUpdate` fires after each debounced batch, for refreshing derived state. */
   setupMutationObserver(onUpdate?: () => void): void {
-    if (this.observer) {
-      this.observer.disconnect();
-    }
+    this.disconnectObserver();
 
     let pending: MutationRecord[] = [];
-    let debounceTimeout: ReturnType<typeof setTimeout> | null = null;
 
     const processMutations = () => {
       const addedNodes = new Set<Node>();
@@ -99,14 +98,14 @@ export class StegaElements {
         if (node.isConnected) this.scanNode(node);
       });
       pending = [];
-      this.elements = document.querySelectorAll('[data-prepr-encoded]');
+      this.elements = document.querySelectorAll(ENCODED_SELECTOR);
       onUpdate?.();
     };
 
     this.observer = new MutationObserver((mutations) => {
       pending.push(...mutations);
-      if (debounceTimeout) clearTimeout(debounceTimeout);
-      debounceTimeout = setTimeout(processMutations, 100);
+      if (this.rescanTimer) clearTimeout(this.rescanTimer);
+      this.rescanTimer = setTimeout(processMutations, 100);
     });
     this.observer.observe(document.body, {
       childList: true,
@@ -119,24 +118,22 @@ export class StegaElements {
     });
   }
 
-  /** Drops the active class but keeps the data attributes, unlike cleanup(). */
-  cleanupVisuals(): void {
-    document
-      .querySelectorAll('.prepr-overlay-active')
-      .forEach((element) => element.classList.remove('prepr-overlay-active'));
+  /**
+   * Stops watching for new content. Tags stay on their elements: the page's
+   * stega characters are stripped once they are read, so a tag removed here
+   * could never be rebuilt when edit mode is turned back on.
+   */
+  disconnect(): void {
+    this.disconnectObserver();
+    this.elements = undefined;
   }
 
-  cleanup(): void {
-    if (this.observer) {
-      this.observer.disconnect();
-      this.observer = null;
-    }
-    document.querySelectorAll('[data-prepr-encoded]').forEach((element) => {
-      element.removeAttribute('data-prepr-encoded');
-      element.removeAttribute('data-prepr-href');
-      element.removeAttribute('data-prepr-origin');
-      element.classList.remove('prepr-overlay-active');
-    });
-    this.elements = undefined;
+  // A rescan already scheduled must not run after the observer stopped: it
+  // would tag elements and call `onUpdate` on a controller that was shut down.
+  private disconnectObserver(): void {
+    this.observer?.disconnect();
+    this.observer = null;
+    if (this.rescanTimer) clearTimeout(this.rescanTimer);
+    this.rescanTimer = null;
   }
 }

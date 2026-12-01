@@ -303,3 +303,39 @@ describe('server helpers (Astro-friendly re-exports)', () => {
     }
   });
 });
+
+describe('token helpers', () => {
+  it('are exported, as from the other framework entry points', async () => {
+    const astro = await import('./index');
+
+    expect(astro.extractAccessToken('https://graphql.prepr.io/abc123')).toBe(
+      'abc123',
+    );
+    expect(() => astro.validatePreprToken('')).toThrow(astro.PreprError);
+  });
+});
+
+describe('onPreprRequest with hostile or unusual requests', () => {
+  it('removes client-sent Prepr-* headers from context.request', async () => {
+    const request = makeRequest('https://example.com/', {
+      headers: { 'Prepr-Segments': 'spoofed', 'Prepr-Visitor-IP': '1.2.3.4' },
+    });
+
+    await onPreprRequest({ request }, async () => new Response('ok'));
+
+    expect(request.headers.get('Prepr-Segments')).toBeNull();
+    expect(request.headers.get('Prepr-Visitor-IP')).toBeNull();
+  });
+
+  it('sets the visitor cookie on a redirect, whose headers are immutable', async () => {
+    const request = makeRequest('https://example.com/');
+
+    const response = await onPreprRequest({ request }, async () =>
+      Response.redirect('https://example.com/next', 302),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://example.com/next');
+    expect(response.headers.get('set-cookie')).toMatch(/__prepr_uid=/);
+  });
+});

@@ -7,6 +7,9 @@ import {
 } from './create-preview';
 import type { PreprNavigationAdapter } from './create-preview';
 import type { PreprPreviewController } from './create-preview';
+import { createLiveBridge } from './live-preview/bridge-events';
+import type { LiveStore } from './live-preview/live-store';
+import { resetSharedState } from './shared-state';
 import type { ToolbarStore } from './store';
 import type { PreprToolbarProps } from './types';
 
@@ -53,7 +56,9 @@ function stegaStyle(): HTMLStyleElement | null {
 const PARENT_ORIGIN = 'https://editor.prepr.io';
 
 function postFromParent(data: unknown, origin = PARENT_ORIGIN): void {
-  window.dispatchEvent(new MessageEvent('message', { data, origin }));
+  window.dispatchEvent(
+    new MessageEvent('message', { data, origin, source: window.parent }),
+  );
 }
 
 /**
@@ -117,8 +122,191 @@ describe('createPreprPreview', () => {
     // The stega stylesheet lands in <head> and is reused if left behind, which
     // would make a later "did it start?" assertion pass vacuously.
     stegaStyle()?.remove();
+    // Mounted on <html>, so clearing <body> does not reach it.
+    document.querySelector('prepr-visual-editor')?.remove();
     clearCookies();
     vi.restoreAllMocks();
+  });
+
+  it('posts only the focus target for a field edit request in the editor', () => {
+    const controller = createPreprPreview({ props: PROPS });
+    // sendPreprEvent targets the parent only once the handshake has run.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: window.parent,
+        data: { event: 'prepr:initVE' },
+        origin: 'https://acme.prepr.io',
+      }),
+    );
+
+    const el = document.createElement('h1');
+    el.setAttribute('data-prepr-encoded', '');
+    el.setAttribute(
+      'data-prepr-href',
+      'https://acme.prepr.io/content/edit/item-1?field=title&locale=en-GB',
+    );
+    el.setAttribute('data-prepr-origin', 'https://acme.prepr.io');
+    el.setAttribute('data-prepr-id', 'item-1');
+    el.setAttribute('data-prepr-field', 'title');
+    el.setAttribute('data-prepr-locale', 'en-GB');
+    document.body.appendChild(el);
+
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    const posted = postMessageSpy.mock.calls
+      .map(([message]) => message as Record<string, unknown>)
+      .find((message) => message?.event === 'field_edit_requested');
+
+    // The wire shape is frozen: the editor resolves the content item from
+    // id + field + locale, so href and origin must not be sent.
+    expect(posted).toEqual({
+      name: 'prepr_preview_bar',
+      event: 'field_edit_requested',
+      id: 'item-1',
+      field: 'title',
+      locale: 'en-GB',
+    });
+
+    controller.destroy();
+  });
+
+  it('reports a click on another item without selecting it, once the editor names the open item', async () => {
+    const controller = createPreprPreview({ props: PROPS });
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: window.parent,
+        data: { event: 'prepr:initVE', itemId: 'item-1' },
+        origin: 'https://acme.prepr.io',
+      }),
+    );
+
+    const el = document.createElement('p');
+    el.setAttribute('data-prepr-encoded', '');
+    el.setAttribute('data-prepr-id', 'author-9');
+    el.setAttribute('data-prepr-field', 'name');
+    el.setAttribute('data-prepr-locale', 'en-GB');
+    document.body.appendChild(el);
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(10, 10, 100, 20),
+    );
+
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    const posted = postMessageSpy.mock.calls
+      .map(([message]) => message as Record<string, unknown>)
+      .find((message) => message?.event === 'field_edit_requested');
+    expect(posted).toMatchObject({ id: 'author-9', field: 'name' });
+    const selected = document
+      .querySelector('prepr-visual-editor')
+      ?.shadowRoot?.querySelector('.box.selected');
+    expect(selected?.hasAttribute('data-visible')).toBe(false);
+
+    controller.destroy();
+  });
+
+  it('posts the page link of a clicked unrelated item once references are known', async () => {
+    const controller = createPreprPreview({ props: PROPS });
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: window.parent,
+        data: { event: 'prepr:initVE', itemId: 'item-1' },
+        origin: 'https://acme.prepr.io',
+      }),
+    );
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: window.parent,
+        data: { event: 'prepr:references', referencedIds: [] },
+        origin: 'https://acme.prepr.io',
+      }),
+    );
+
+    const card = document.createElement('a');
+    card.setAttribute('href', '/news/launch');
+    const el = document.createElement('h3');
+    el.setAttribute('data-prepr-encoded', '');
+    el.setAttribute('data-prepr-id', 'news-3');
+    el.setAttribute('data-prepr-field', 'title');
+    el.setAttribute('data-prepr-locale', 'en-GB');
+    card.appendChild(el);
+    document.body.appendChild(card);
+
+    el.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true }),
+    );
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+
+    const posted = postMessageSpy.mock.calls
+      .map(([message]) => message as Record<string, unknown>)
+      .find((message) => message?.event === 'field_edit_requested');
+    expect(posted).toEqual({
+      name: 'prepr_preview_bar',
+      event: 'field_edit_requested',
+      id: 'news-3',
+      field: 'title',
+      locale: 'en-GB',
+      linkHref: `${window.location.origin}/news/launch`,
+    });
+
+    controller.destroy();
+  });
+
+  describe('visual editor label language', () => {
+    async function hoverLabelAfterHandshake(
+      handshake: Record<string, unknown>,
+      locale?: 'en' | 'nl' | 'fr' | 'de',
+    ): Promise<string | null | undefined> {
+      const controller = createPreprPreview({
+        props: PROPS,
+        options: locale ? { locale } : undefined,
+      });
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: window.parent,
+          data: { event: 'prepr:initVE', itemId: 'item-1', ...handshake },
+          origin: 'https://acme.prepr.io',
+        }),
+      );
+      const el = document.createElement('p');
+      el.setAttribute('data-prepr-encoded', '');
+      el.setAttribute('data-prepr-id', 'author-9');
+      el.setAttribute('data-prepr-field', 'name');
+      document.body.appendChild(el);
+      vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(10, 10, 100, 20),
+      );
+      el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const label = document
+        .querySelector('prepr-visual-editor')
+        ?.shadowRoot?.querySelector('.box.hover')?.textContent;
+      controller.destroy();
+      return label;
+    }
+
+    it('follows the editor interface language over the site locale', async () => {
+      expect(await hoverLabelAfterHandshake({ uiLocale: 'fr' }, 'nl')).toBe(
+        'Name · autre élément',
+      );
+    });
+
+    it('falls back to the site locale when the editor sends none', async () => {
+      expect(await hoverLabelAfterHandshake({}, 'nl')).toBe(
+        'Name · ander item',
+      );
+    });
+
+    it('falls back to the site locale when the editor language is unsupported', async () => {
+      expect(await hoverLabelAfterHandshake({ uiLocale: 'es' }, 'de')).toBe(
+        'Name · anderes Element',
+      );
+    });
+
+    it('uses English when neither the editor nor the site names a language', async () => {
+      vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['es-ES']);
+      expect(await hoverLabelAfterHandshake({})).toBe('Name · other item');
+    });
   });
 
   it('mounts a <prepr-toolbar> element on the document body (top level)', () => {
@@ -146,6 +334,7 @@ describe('createPreprPreview', () => {
     const controller = createPreprPreview({ props: PROPS });
     window.dispatchEvent(
       new MessageEvent('message', {
+        source: window.parent,
         data: { event: 'prepr:initVE', scrollPosition: 640 },
         origin: 'https://editor.prepr.io',
       }),
@@ -165,6 +354,17 @@ describe('createPreprPreview', () => {
     expect(element()).not.toBeNull();
     controller.destroy();
     expect(element()).toBeNull();
+  });
+
+  it('destroy() unmounts the toolbar UI rendered into the element', () => {
+    stubTopLevel();
+    const controller = createPreprPreview({ props: PROPS });
+    const shadow = element()!.shadowRoot!;
+    expect(shadow.childNodes.length).toBeGreaterThan(0);
+
+    controller.destroy();
+
+    expect(shadow.childNodes.length).toBe(0);
   });
 
   it('does NOT render a visible <prepr-toolbar> when inside an iframe', () => {
@@ -425,10 +625,151 @@ describe('createPreprPreview', () => {
     controller.destroy();
   });
 
+  it('mounts the visual editor once the editor hands over edit mode, and removes it on destroy', () => {
+    const controller = createPreprPreview({ props: PROPS });
+    expect(document.querySelector('prepr-visual-editor')).toBeNull();
+
+    handshake();
+    expect(document.querySelector('prepr-visual-editor')).not.toBeNull();
+
+    controller.destroy();
+    expect(document.querySelector('prepr-visual-editor')).toBeNull();
+  });
+
+  it('prepr:scrollToField selects the field in the visual editor', async () => {
+    const heading = document.createElement('h1');
+    heading.setAttribute('data-prepr-encoded', '');
+    heading.setAttribute('data-prepr-field', 'stack.items.0.title');
+    heading.scrollIntoView = vi.fn();
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    document.body.appendChild(heading);
+
+    const controller = createPreprPreview({ props: PROPS });
+    handshake();
+    postFromParent({
+      event: 'prepr:scrollToField',
+      field: 'stack.items.000.title',
+    });
+
+    expect(window.scrollTo).toHaveBeenCalled();
+    await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    const selected = document
+      .querySelector('prepr-visual-editor')
+      ?.shadowRoot?.querySelector('.box.selected');
+    expect(selected?.textContent).toBe('Title');
+    controller.destroy();
+  });
+
   // --- Headless previews (ui: false) ---------------------------------------
 
   // Top-level throughout: in an iframe the element is skipped anyway, so these
   // would pass without `ui` doing any work.
+  it('names the default segment in the toolbar language', () => {
+    const controller = createPreprPreview({
+      props: PROPS,
+      options: { locale: 'nl' },
+    });
+
+    expect(storeOf(controller).get().segments[0]).toEqual({
+      _id: 'all_other_users',
+      name: 'Alle andere gebruikers',
+    });
+    controller.destroy();
+  });
+
+  describe('strictMode', () => {
+    function liveReadyMessages(): unknown[] {
+      return postMessageSpy.mock.calls
+        .map(([message]) => message as { event?: string })
+        .filter((message) => message.event === 'live_ready');
+    }
+
+    afterEach(() => resetSharedState());
+
+    it('reaches a live preview that starts after the toolbar', () => {
+      const controller = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+      const bridge = createLiveBridge({} as LiveStore);
+      bridge.start();
+
+      expect(liveReadyMessages()).toEqual([
+        expect.objectContaining({ strictMode: true }),
+      ]);
+      bridge.stop();
+      controller.destroy();
+    });
+
+    it('is announced again when live preview started before the toolbar', () => {
+      const bridge = createLiveBridge({} as LiveStore);
+      bridge.start();
+      const controller = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+
+      expect(liveReadyMessages()).toEqual([
+        expect.not.objectContaining({ strictMode: true }),
+        expect.objectContaining({ strictMode: true }),
+      ]);
+      bridge.stop();
+      controller.destroy();
+    });
+
+    it('is not announced twice when live preview already said so', () => {
+      const bridge = createLiveBridge({} as LiveStore, {
+        strictMode: () => true,
+      });
+      bridge.start();
+      const controller = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+
+      expect(liveReadyMessages()).toHaveLength(1);
+      bridge.stop();
+      controller.destroy();
+    });
+
+    it('no longer reaches a live preview once the toolbar is destroyed', () => {
+      const strict = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+      strict.destroy();
+      const controller = createPreprPreview({ props: PROPS });
+      const bridge = createLiveBridge({} as LiveStore);
+      bridge.start();
+
+      expect(liveReadyMessages()).toEqual([
+        expect.not.objectContaining({ strictMode: true }),
+      ]);
+      bridge.stop();
+      controller.destroy();
+    });
+
+    it('stays on when another toolbar set it first', () => {
+      const first = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+      const second = createPreprPreview({
+        props: PROPS,
+        options: { strictMode: true },
+      });
+      second.destroy();
+      const bridge = createLiveBridge({} as LiveStore);
+      bridge.start();
+
+      expect(liveReadyMessages()).toEqual([
+        expect.objectContaining({ strictMode: true }),
+      ]);
+      bridge.stop();
+      first.destroy();
+    });
+  });
+
   describe('ui: false', () => {
     it('mounts no element but keeps the machinery wired', () => {
       stubTopLevel();

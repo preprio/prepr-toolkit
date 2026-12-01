@@ -1,3 +1,4 @@
+import { ATTR_ENCODED } from '../constants';
 import { vercelStegaSplit } from '@vercel/stega';
 
 import { createScopedLogger } from '../utils';
@@ -44,6 +45,15 @@ export interface StegaAutoCleanOptions {
 }
 
 /**
+ * Shared by every cleaner instance and kept across `stop()`. Stripping
+ * rewrites the DOM, so once one instance has cleaned a node the payload exists
+ * nowhere else: a cleaner that is stopped and started again (React StrictMode
+ * remounts the preview in development) must still be able to tag a node that
+ * was hidden the first time round. Weakly held, so removed nodes are released.
+ */
+const cleanedNodes = new WeakMap<Text, CleanedInfo>();
+
+/**
  * Strips stega characters out of visible text at runtime, tagging the closest
  * `[data-prepr-edit-target]` ancestor (or the parent) so the overlay can find
  * it. A debounced MutationObserver re-cleans nodes that frameworks re-render
@@ -54,8 +64,6 @@ export function createStegaAutoClean(
 ): StegaAutoClean {
   const stripText = options?.enabled ?? true;
   let observer: MutationObserver | null = null;
-  let processing = false;
-  let cleaned = new WeakMap<Text, CleanedInfo>();
   // Nodes stripped while their element had no layout box. Held strongly (a
   // WeakSet could not be iterated) and dropped as soon as tagging succeeds.
   let pendingHidden = new Set<Text>();
@@ -63,12 +71,13 @@ export function createStegaAutoClean(
   // debounce restarts so a superseded batch is deferred, never dropped.
   let pendingDirty = new Set<Text>();
   let debounceTimeout: ReturnType<typeof setTimeout> | null = null;
+  let retryFrame: number | null = null;
 
   function cleanTextNode(textNode: Text): boolean {
     if (isIgnoredTextNode(textNode)) return false;
 
     const textContent = textNode.textContent!;
-    const info = cleaned.get(textNode);
+    const info = cleanedNodes.get(textNode);
     // With stripping disabled the text keeps its payload, so the "already
     // handled" marker is the original rather than the stripped form.
     const settled = stripText ? info?.cleaned : info?.original;
@@ -79,11 +88,15 @@ export function createStegaAutoClean(
       // observer can see — so retry the tagging from the remembered payload.
       if (!info.decoded) return false;
       const shown = resolveEditTarget(textNode);
-      if (!shown) return false;
+      if (!shown) {
+        // Still hidden. Park it again: a fresh instance's first scan lands
+        // here for every node an earlier instance stripped.
+        pendingHidden.add(textNode);
+        return false;
+      }
       pendingHidden.delete(textNode);
-      if (shown.hasAttribute('data-prepr-encoded')) return false;
-      tagEncodedElement(shown, info.decoded);
-      return true;
+      if (shown.hasAttribute(ATTR_ENCODED)) return false;
+      return tagEncodedElement(shown, info.decoded);
     }
 
     try {
@@ -98,7 +111,7 @@ export function createStegaAutoClean(
       const decoded = decodeStega(textContent);
       if (!decoded?.href && !stripText) return false;
 
-      cleaned.set(textNode, {
+      cleanedNodes.set(textNode, {
         original: textContent,
         cleaned: stripped,
         decoded: decoded?.href ? decoded : null,
@@ -110,8 +123,7 @@ export function createStegaAutoClean(
 
       if (target) {
         pendingHidden.delete(textNode);
-        tagEncodedElement(target, decoded);
-        return true;
+        return tagEncodedElement(target, decoded);
       }
       // No box yet; `decoded` is retained above so a later pass can tag it.
       pendingHidden.add(textNode);
@@ -121,16 +133,23 @@ export function createStegaAutoClean(
     return false;
   }
 
+  /**
+   * <title> lives in <head>, outside the observed body — encoded titles show
+   * raw garbage in the browser tab. Nothing to tag; just strip. Client-side
+   * navigation sets a new title alongside new body content, so every flush
+   * of body changes checks it again.
+   */
+  function cleanTitle(): void {
+    // Runs from a timer too, which can fire after the document is gone (a
+    // test environment torn down, a page being unloaded).
+    if (!stripText || typeof document === 'undefined') return;
+    const title = vercelStegaSplit(document.title);
+    if (title.encoded) document.title = title.cleaned;
+  }
+
   function scanAndClean(): void {
-    processing = true;
     walkTextNodes(document.body, cleanTextNode);
-    // <title> lives in <head>, outside the body walk — encoded titles show
-    // raw garbage in the browser tab. Nothing to tag; just strip.
-    if (stripText) {
-      const title = vercelStegaSplit(document.title);
-      if (title.encoded) document.title = title.cleaned;
-    }
-    processing = false;
+    cleanTitle();
   }
 
   function collectAffected(mutations: MutationRecord[]): Set<Text> {
@@ -150,7 +169,7 @@ export function createStegaAutoClean(
         mutation.target.nodeType === Node.TEXT_NODE
       ) {
         const textNode = mutation.target as Text;
-        const info = cleaned.get(textNode);
+        const info = cleanedNodes.get(textNode);
         const text = textNode.textContent ?? '';
         // Anything other than this pass's own write is a framework write:
         // either the encoded original put back by a re-render, or new encoded
@@ -172,7 +191,6 @@ export function createStegaAutoClean(
    */
   function retryPendingHidden(): void {
     if (pendingHidden.size === 0) return;
-    processing = true;
     // Copy first: cleanTextNode deletes from the set as nodes resolve.
     [...pendingHidden].forEach((textNode) => {
       if (!textNode.isConnected) {
@@ -181,14 +199,26 @@ export function createStegaAutoClean(
       }
       cleanTextNode(textNode);
     });
-    processing = false;
   }
 
+  function retryPendingHiddenNextFrame(): void {
+    retryFrame = null;
+    retryPendingHidden();
+  }
+
+  // The pass's own writes come back through the observer too, but only as
+  // text equal to the remembered cleaned form (filtered in
+  // `collectAffected`) or as attributes outside the observed filter, so they
+  // never schedule more work.
   function handleMutations(mutations: MutationRecord[]): void {
-    if (processing) return;
     const affected = collectAffected(mutations);
     if (affected.size === 0) {
-      retryPendingHidden();
+      // Class and style changes arrive on every animation tick, and each
+      // retry reads layout for every parked node: one retry per frame is
+      // enough to catch a reveal before it is painted.
+      if (pendingHidden.size > 0 && retryFrame === null) {
+        retryFrame = requestAnimationFrame(retryPendingHiddenNextFrame);
+      }
       return;
     }
 
@@ -201,18 +231,29 @@ export function createStegaAutoClean(
     if (debounceTimeout) clearTimeout(debounceTimeout);
     debounceTimeout = setTimeout(() => {
       debounceTimeout = null;
-      processing = true;
       const batch = [...pendingDirty];
       pendingDirty.clear();
       batch.forEach((textNode) => {
         if (textNode.isConnected) cleanTextNode(textNode);
       });
-      processing = false;
+      cleanTitle();
       retryPendingHidden();
     }, 50);
   }
 
+  // A media query can reveal content (a desktop-only nav once the editor
+  // frame is widened) without touching the DOM, so the observer never sees it.
+  let resizeTimeout: ReturnType<typeof setTimeout> | null = null;
+  function handleResize(): void {
+    if (pendingHidden.size === 0 || resizeTimeout) return;
+    resizeTimeout = setTimeout(() => {
+      resizeTimeout = null;
+      retryPendingHidden();
+    }, 100);
+  }
+
   function setupObserver(): void {
+    window.addEventListener('resize', handleResize, { passive: true });
     observer = new MutationObserver(handleMutations);
     observer.observe(document.body, {
       childList: true,
@@ -243,11 +284,19 @@ export function createStegaAutoClean(
       clearTimeout(debounceTimeout);
       debounceTimeout = null;
     }
+    if (resizeTimeout) {
+      clearTimeout(resizeTimeout);
+      resizeTimeout = null;
+    }
+    if (retryFrame !== null) {
+      cancelAnimationFrame(retryFrame);
+      retryFrame = null;
+    }
     if (observer) {
       observer.disconnect();
       observer = null;
+      window.removeEventListener('resize', handleResize);
     }
-    cleaned = new WeakMap();
     pendingHidden = new Set();
     pendingDirty = new Set();
     debug.log('stega auto-clean stopped');

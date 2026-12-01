@@ -36,6 +36,18 @@ export function getActiveVariantFromHeaders(headers: Headers): string | null {
   return headers.get('Prepr-ABtesting');
 }
 
+const PREVIEW_PACKAGE_PART = /(?:^|;)\s*preview=true\s*(?:;|$)/;
+
+/**
+ * Whether the Prepr middleware handled this request with `preview: true`.
+ * The middleware drops every `Prepr-*` header a client sends before it sets
+ * `Prepr-Package`, so a visitor cannot forge it on a route the middleware
+ * runs for. False when the middleware did not run.
+ */
+export function isPreviewFromHeaders(headers: Headers): boolean {
+  return PREVIEW_PACKAGE_PART.test(headers.get('Prepr-Package') ?? '');
+}
+
 // Mirrors `PreprHeaders` in types.ts, casing included — consumers index the
 // result by the declared casing (e.g. `result['Prepr-Segments']`).
 const PREPR_HEADER_KEYS: readonly (keyof PreprHeaders)[] = [
@@ -142,10 +154,31 @@ export function extractAccessToken(graphqlUrl: string): string {
   return token;
 }
 
+// Prepr only adds `_Segments` to the schema of access tokens that have
+// "Enable edit mode" checked; any other token answers with this validation error.
+const SEGMENTS_FIELD_MISSING = /Cannot query field "_Segments"/;
+
+function invalidSegmentsResponseMessage(json: unknown): string {
+  const errors = (json as { errors?: unknown } | null)?.errors;
+  const fieldMissing =
+    Array.isArray(errors) &&
+    errors.some((error: unknown) => {
+      const message = (error as { message?: unknown } | null)?.message;
+      return (
+        typeof message === 'string' && SEGMENTS_FIELD_MISSING.test(message)
+      );
+    });
+
+  return fieldMissing
+    ? 'The access token cannot list segments. Check "Enable edit mode" on the token in Prepr (Settings → Access tokens).'
+    : 'Invalid response format from Prepr API';
+}
+
 /**
  * Fetches the environment's segments from the Prepr API.
  *
- * `token` must be a Prepr GraphQL URL with scope 'segments'.
+ * `token` must be a Prepr GraphQL URL whose access token has "Enable edit
+ * mode" checked: Prepr only exposes the segment list to those tokens.
  * @throws PreprError if the token is invalid or the request fails.
  */
 export async function getPreprEnvironmentSegments(
@@ -169,6 +202,7 @@ export async function getPreprEnvironmentSegments(
                 _Segments {
                     _id
                     name
+                    api_id
                 }
             }`,
       }),
@@ -184,15 +218,22 @@ export async function getPreprEnvironmentSegments(
 
     const json = await response.json();
 
-    if (!json || !json.data || !json.data._Segments) {
+    if (!json || !json.data || !Array.isArray(json.data._Segments)) {
       throw new PreprError(
-        'Invalid response format from Prepr API',
+        invalidSegmentsResponseMessage(json),
         'INVALID_RESPONSE',
         'getPreprEnvironmentSegments',
       );
     }
 
-    return json.data._Segments as PreprSegment[];
+    // `_Segments` also lists the folders segments are grouped in. A folder has
+    // no `api_id` and cannot be selected, so it is left out of the list.
+    const entries = json.data._Segments as Array<
+      PreprSegment & { api_id?: string | null }
+    >;
+    return entries
+      .filter((entry) => entry.api_id !== null)
+      .map(({ _id, name }) => ({ _id, name }));
   } catch (error) {
     if (error instanceof PreprError) {
       throw error;
@@ -206,10 +247,32 @@ export async function getPreprEnvironmentSegments(
   }
 }
 
+const warnedSegmentsFailures = new Set<string>();
+
+// One line per distinct failure keeps a misconfigured token visible in server
+// logs without repeating it on every preview request. The token URL is never
+// logged: it grants read access to the environment.
+function warnSegmentsFailureOnce(error: unknown): void {
+  const detail =
+    error instanceof PreprError
+      ? `${error.code}: ${error.message}`
+      : 'unknown error';
+  if (warnedSegmentsFailures.has(detail)) return;
+  warnedSegmentsFailures.add(detail);
+  console.warn(
+    `[Prepr] Could not load segments for the toolbar (${detail}). The segment picker stays empty.`,
+  );
+}
+
+/** Test-only; not re-exported from the package entry points. */
+export function __resetSegmentsWarningsForTests(): void {
+  warnedSegmentsFailures.clear();
+}
+
 /**
  * Never throws: a failed segments fetch yields an empty list so the toolbar
- * still renders. The list is returned under both `segments` and the deprecated
- * `data` alias.
+ * still renders, and logs one server-side warning per distinct failure. The
+ * list is returned under both `segments` and the deprecated `data` alias.
  *
  * Pass the same `features` object you give the toolbar and the middleware: with
  * segments disabled the `_Segments` request is skipped entirely, saving a
@@ -226,7 +289,8 @@ export async function getToolbarPropsFromHeaders(
   if (resolved.segments) {
     try {
       segments = await getPreprEnvironmentSegments(token);
-    } catch {
+    } catch (error) {
+      warnSegmentsFailureOnce(error);
       segments = [];
     }
   }

@@ -71,6 +71,55 @@ describe('processPreprRequest', () => {
         result.responseCookies.find((c) => c.name === '__prepr_uid'),
       ).toBeUndefined();
     });
+
+    // Inside the Prepr editor's cross-site iframe a cookie without
+    // `SameSite=None; Secure` is dropped, so every preview request would mint
+    // a new visitor id and create a new customer profile.
+    it('writes __prepr_uid with SameSite=None; Secure on a preview request', () => {
+      const request = makeRequest('https://example.com/');
+      const result = processPreprRequest(request, { preview: true });
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie?.sameSite).toBe('None');
+      expect(uidCookie?.secure).toBe(true);
+    });
+
+    it('writes __prepr_uid with SameSite=None; Secure in the live preview iframe', () => {
+      const request = makeRequest('https://example.com/?prepr_hide_bar=true');
+      const result = processPreprRequest(request, { preview: true });
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie?.sameSite).toBe('None');
+      expect(uidCookie?.secure).toBe(true);
+    });
+
+    it('writes __prepr_uid without cross-site attributes outside preview', () => {
+      const request = makeRequest('https://example.com/');
+      const result = processPreprRequest(request);
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie).toBeDefined();
+      expect(uidCookie?.sameSite).toBeUndefined();
+      expect(uidCookie?.secure).toBeUndefined();
+    });
+
+    it('writes __prepr_uid attribute-free on a preview request over plain HTTP', () => {
+      const request = makeRequest('http://localhost:3000/');
+      const result = processPreprRequest(request, { preview: true });
+
+      const uidCookie = result.responseCookies.find(
+        (c) => c.name === '__prepr_uid',
+      );
+      expect(uidCookie).toBeDefined();
+      expect(uidCookie?.sameSite).toBeUndefined();
+      expect(uidCookie?.secure).toBeUndefined();
+    });
   });
 
   describe('UTM params', () => {
@@ -291,6 +340,21 @@ describe('processPreprRequest', () => {
       expect(cookie?.secure).toBe(true);
     });
 
+    it('reads x-forwarded-proto case-insensitively', () => {
+      // Header values are not normalized, and some proxies send `HTTPS`.
+      const request = makeRequest(
+        'http://internal:3000/?prepr_preview_segment=vip',
+        { headers: { 'x-forwarded-proto': 'HTTPS' } },
+      );
+      const result = processPreprRequest(request, { preview: true });
+
+      const cookie = result.responseCookies.find(
+        (c) => c.name === 'Prepr-Segments',
+      );
+      expect(cookie?.sameSite).toBe('None');
+      expect(cookie?.secure).toBe(true);
+    });
+
     it('query params take priority over the Prepr-Preview-Mode=false cookie', () => {
       const request = makeRequest(
         'https://example.com/?prepr_preview_segment=vip',
@@ -437,6 +501,38 @@ describe('processPreprRequest', () => {
   // stripped, never forwarded raw and never thrown on.
   describe('hostile input in forwarded values', () => {
     const CRLF = 'a\r\nX-Injected: 1';
+
+    it('does not throw on characters above Latin-1 in a UTM param, with preview off', () => {
+      // `Headers.set` only takes byte strings, so an ordinary `€` in a UTM
+      // tag must not reach it as is.
+      const request = makeRequest('https://example.com/?utm_source=%E2%82%AC');
+      const result = processPreprRequest(request);
+
+      expect(result.requestHeaders.get('Prepr-Context-utm_source')).toBe(
+        '%E2%82%AC',
+      );
+    });
+
+    it('does not throw on characters above Latin-1 in the visitor id cookie or a lone surrogate in a param', () => {
+      const cookie = makeRequest('https://example.com/', {
+        headers: { cookie: '__prepr_uid=%E2%82%AC' },
+      });
+      expect(
+        processPreprRequest(cookie).requestHeaders.get('Prepr-Customer-Id'),
+      ).toBe('%E2%82%AC');
+
+      const surrogate = makeRequest('https://example.com/?utm_term=%ED%A0%80');
+      expect(() => processPreprRequest(surrogate)).not.toThrow();
+    });
+
+    it('keeps Latin-1 characters as they are', () => {
+      const request = makeRequest('https://example.com/?utm_term=caf%C3%A9');
+      expect(
+        processPreprRequest(request).requestHeaders.get(
+          'Prepr-Context-utm_term',
+        ),
+      ).toBe('café');
+    });
 
     it('does not throw on CRLF in any forwarded query param', () => {
       const params = [
@@ -591,6 +687,30 @@ describe('processPreprRequest', () => {
 
       expect(result.requestHeaders.get('x-custom')).toBe('keep-me');
       expect(result.requestHeaders.get('accept')).toBe('text/html');
+    });
+  });
+
+  describe('visitor id without crypto.randomUUID (Node 18)', () => {
+    it('still issues a v4 UUID', () => {
+      const original = crypto.randomUUID;
+      Object.defineProperty(crypto, 'randomUUID', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const result = processPreprRequest(makeRequest('https://example.com/'));
+
+        expect(result.requestHeaders.get('Prepr-Customer-Id')).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+        );
+      } finally {
+        Object.defineProperty(crypto, 'randomUUID', {
+          value: original,
+          configurable: true,
+          writable: true,
+        });
+      }
     });
   });
 });

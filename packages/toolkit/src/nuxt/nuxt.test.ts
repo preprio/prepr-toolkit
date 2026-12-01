@@ -175,3 +175,24 @@ describe('server helpers (Nuxt re-exports)', () => {
     }
   });
 });
+
+describe('handlePreprRequest with hostile requests', () => {
+  it('removes client-sent Prepr-* headers from the Node request', () => {
+    const event = makeEvent('/', {
+      'prepr-segments': 'spoofed',
+      'prepr-visitor-ip': '1.2.3.4',
+    });
+
+    handlePreprRequest(event);
+
+    expect(event.node.req.headers['prepr-segments']).toBeUndefined();
+    expect(event.node.req.headers['prepr-visitor-ip']).toBeUndefined();
+  });
+
+  it('does not throw on a malformed Host header and still reads the query', () => {
+    const event = makeEvent('/?utm_source=mail', { host: 'a b:99999' });
+
+    expect(() => handlePreprRequest(event)).not.toThrow();
+    expect(event.node.req.headers['prepr-context-utm_source']).toBe('mail');
+  });
+});

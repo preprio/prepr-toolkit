@@ -54,10 +54,18 @@ export function handlePreprRequest(
   const req = event.node.req;
 
   // Rebuild a standard Request so the framework-free core can run unchanged.
-  // Host/protocol only matter for parsing the query string out of the URL.
+  // Host/protocol only matter for parsing the query string out of the URL. The
+  // `Host` header comes from the client and may not parse as a host, so the
+  // URL falls back to a fixed one rather than throwing.
   const host =
     typeof req.headers.host === 'string' ? req.headers.host : 'localhost';
-  const request = new Request(`http://${host}${req.url ?? '/'}`);
+  let url: URL;
+  try {
+    url = new URL(req.url ?? '/', `http://${host}`);
+  } catch {
+    url = new URL(req.url ?? '/', 'http://localhost');
+  }
+  const request = new Request(url);
   // Set after construction — the Request constructor drops `Cookie` (forbidden
   // header per Fetch) when passed via init.
   for (const [key, value] of Object.entries(req.headers)) {
@@ -74,6 +82,11 @@ export function handlePreprRequest(
     'nuxt',
   );
 
+  // A `Prepr-*` header the client sent and the middleware did not compute
+  // would otherwise stay on the Node request and reach the Prepr API.
+  for (const key of Object.keys(req.headers)) {
+    if (key.toLowerCase().startsWith('prepr-')) delete req.headers[key];
+  }
   requestHeaders.forEach((value, key) => {
     req.headers[key.toLowerCase()] = value;
   });
