@@ -124,7 +124,7 @@ loadTrackingPixel(id, {
 
 ## Theming
 
-The toolbar's shadow DOM reads its look from CSS custom properties set on the `prepr-toolbar` element itself. The toolbar declares its defaults on that element, so a value set on an ancestor such as `:root` or `body` is overridden by the default and has no effect. All have defaults, so theming is entirely optional.
+The toolbar's shadow DOM reads its look from CSS custom properties set on the `prepr-toolbar` element itself. Setting them on an ancestor such as `:root` or `body` has no effect: the toolbar declares its defaults on `:host`, and a declared value always wins over an inherited one. All have defaults, so theming is entirely optional.
 
 | Custom property   | Purpose                                    | Default                                   |
 | ----------------- | ------------------------------------------ | ----------------------------------------- |
