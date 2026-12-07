@@ -1,5 +1,6 @@
 import { isScalar } from './guards';
 import { editLinks, editLinksFor, type EditLinks } from './entry-edit-links';
+import { fieldShapesIn, toFieldShape, type FieldShapeOf } from './field-shape';
 import { parsePatchLog, type LivePatch } from './patch-log';
 import { vercelStegaSplit } from '@vercel/stega';
 
@@ -199,6 +200,7 @@ function applyPatch(
               buildEntry(doc, selections, entry, {
                 links: editLinks(result, entry),
                 lists: listKeysIn(result),
+                shapes: fieldShapesIn(result),
               })
           : undefined;
       root = syncListAtPath(root, target, patch.entries, build);
@@ -334,6 +336,7 @@ function resolveTargets(
           value = fillObject(doc, field.selections, typename, {}, undefined, {
             links: null,
             lists: listKeysIn(root),
+            shapes: fieldShapesIn(root),
           });
           current = writeAtPath(current, fieldPath, value as LiveValue);
         }
@@ -460,10 +463,14 @@ function fillObject(
       out[field.key] = typeof id === 'string' ? id : (values._id ?? null);
     } else if (field.selections.length) {
       const value = valueOf(field.name);
+      // The editor sends a single-asset field as a list.
       out[field.key] =
         value == null && lists.has(field.key)
           ? []
-          : fillNested(doc, field.selections, value, ctx);
+          : toFieldShape(
+              fillNested(doc, field.selections, value, ctx),
+              ctx.shapes(typename, field.key),
+            );
     } else {
       const value = valueOf(field.name);
       if (Array.isArray(value) && value.every(isScalar)) {
@@ -515,6 +522,8 @@ function fillNested(
 interface BuildContext {
   links: EditLinks | null;
   lists: (typename: string | null) => ReadonlySet<string>;
+  /** Whether a field holds a list or one object, as the result shows it. */
+  shapes: FieldShapeOf;
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set();

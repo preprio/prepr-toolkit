@@ -5,6 +5,15 @@ All notable changes to `@preprio/toolkit`. The format follows
 [semantic versioning](https://semver.org/). Releases before 1.0.0 are listed on the
 [GitHub releases page](https://github.com/preprio/prepr-toolkit/releases).
 
+## 1.0.1
+
+### Fixed
+
+- **Live preview: images picked in an empty field.** An image picked in a
+  section added before save, or in any empty single-image field, now shows
+  before save. The editor sends such a field as a list; it is now returned
+  as one object when the page shows that the field holds one asset.
+
 ## 1.0.0
 
 **No breaking changes since 0.4.3**: every export, option, cookie, header and
