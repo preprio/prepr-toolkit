@@ -99,8 +99,10 @@ git commit -m "fix: clear segment cookie when preview mode is turned off"
 
 Use `feat:`, `fix:`, `chore:`, or `docs:`. Release notes are generated from commit
 subjects, so a clear subject line ends up in the GitHub release verbatim. For a
-change a consumer will notice, also add a line to [`CHANGELOG.md`](./CHANGELOG.md)
-under the upcoming version.
+change a consumer will notice, also add a changeset with `pnpm changeset` and
+commit the file it creates — it becomes the
+[changelog](./packages/toolkit/CHANGELOG.md) entry. Don't edit the changelog by
+hand; see [`.changeset/README.md`](./.changeset/README.md).
 
 ### 4. Open a pull request against `develop`
 
