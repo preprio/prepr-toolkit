@@ -656,6 +656,62 @@ describe('normalizeQuery new list entries', () => {
     });
   });
 
+  it('builds a new section with its picked image as one asset when the page shows one there', () => {
+    const next = add([
+      { _id: 'sbs-1' },
+      {
+        _id: 'new-1',
+        typeName: 'Side by side',
+        fields: {
+          image: [
+            { _id: 'img', url: 'https://cdn/new.jpg', width: 4, height: 3 },
+          ],
+        },
+      },
+      { _id: 'content-1' },
+    ]);
+    const sections = next.Page.sections as unknown as Array<
+      Record<string, unknown>
+    >;
+    expect(sections[1].image).toEqual({
+      url: 'https://cdn/new.jpg',
+      width: 4,
+      height: 3,
+    });
+  });
+
+  it('shows an image picked in a new section after it was added', () => {
+    const next = normalizeQuery(PAGE_QUERY, pageResult(), {
+      log: [
+        {
+          type: 'list',
+          itemId: 'page-1',
+          field: 'sections',
+          entries: [
+            { _id: 'sbs-1' },
+            { _id: 'new-1', typeName: 'Side by side', fields: {} },
+            { _id: 'content-1' },
+          ],
+        },
+        {
+          type: 'field',
+          itemId: 'new-1',
+          field: 'image',
+          value: [
+            { _id: 'img', url: 'https://cdn/new.jpg', width: 4, height: 3 },
+          ],
+        },
+      ],
+    });
+    const sections = next.Page.sections as unknown as Array<
+      Record<string, unknown>
+    >;
+    expect(sections[1].image).toEqual(
+      expect.objectContaining({ url: 'https://cdn/new.jpg' }),
+    );
+    expect(Array.isArray(sections[1].image)).toBe(false);
+  });
+
   it('builds nested list entries by their own type', () => {
     const next = add([
       { _id: 'sbs-1' },
