@@ -214,7 +214,7 @@ The [live preview guide](./docs/live-preview.md) covers how it works, every opti
 
 ## Versioning
 
-The package follows semver. Minor and patch releases never break the public API; a breaking change ships as a major version with a migration entry. An API on its way out is marked `@deprecated` and keeps working until the next major. See the [changelog](../../CHANGELOG.md).
+The package follows semver. Minor and patch releases never break the public API; a breaking change ships as a major version with a migration entry. An API on its way out is marked `@deprecated` and keeps working until the next major. See the [changelog](./CHANGELOG.md).
 
 Cookie names, header names, `data-prepr-*` attributes and the editor's message format are part of that contract.
 

@@ -5,8 +5,8 @@
 > work reaches npm through a maintainer cutting a release.
 
 Read this before your first release. You don't publish from your laptop — you push a
-`v*` tag and the `Release` workflow does the rest. Your job is to get the version
-numbers right and push the tag; everything after that is automated.
+`v*` tag and the `Release` workflow does the rest. Your job is to turn the pending
+changesets into a version bump and push the tag; everything after that is automated.
 
 Current version is in `packages/toolkit/package.json`.
 
@@ -64,32 +64,42 @@ first, with the diff a consumer needs to apply. That section is the migration gu
 Prefer a deprecation cycle over an outright removal: mark the old API `@deprecated`
 in a minor, keep it working, and remove it in the next major.
 
-Every release that a consumer will notice gets an entry in
-[`CHANGELOG.md`](./CHANGELOG.md), written before the version bump.
+Every change a consumer will notice gets a [changeset](./.changeset/README.md): a
+small file in `.changeset/` with the bump type and the changelog text, committed in
+the same PR as the change (`pnpm changeset`). The bump type follows the table above.
+At release time those files become the version bump and the
+[`packages/toolkit/CHANGELOG.md`](./packages/toolkit/CHANGELOG.md) entry; nobody
+edits the changelog by hand.
 
 ## Cutting a release
 
-### 1. Bump the version on `develop`
+### 1. Version the package on `develop`
 
-`main` does not accept direct pushes, so the bump travels with the changes: put it in
-the last feature PR into `develop`, or in its own commit on `develop`.
+`main` does not accept direct pushes, so the bump travels with the changes: run this
+on an up-to-date `develop` (or a branch off it that merges into `develop`).
 
 ```bash
-pnpm --filter @preprio/toolkit version minor --no-git-tag-version
+pnpm changeset status   # what is pending and which bump it adds up to
+pnpm version-packages
 ```
 
-`patch` for bugfixes, `minor` for backward-compatible features, `major` for a
-breaking change — see [Version policy](#version-policy). `--no-git-tag-version`
-stops npm from committing and tagging; the tag goes on `main` in step 4.
+`version-packages` runs `changeset version`, which deletes every pending
+`.changeset/*.md`, bumps `packages/toolkit/package.json` by the highest bump among
+them (one `minor` and three `patch` changesets make a minor), and prepends the
+release to `packages/toolkit/CHANGELOG.md`. It then runs `scripts/sync-version.mjs`,
+which writes the same version into `packages/toolkit/src/version.ts`.
 
-### 2. Update `src/version.ts` to match
+### 2. Review and commit
 
-Open `packages/toolkit/src/version.ts` and set it to the exact version you just
-bumped to. Two places, same number. Commit both as `release: vX.Y.Z`.
+Read the new changelog entry — it is the changesets' text verbatim, grouped under
+`Major Changes` / `Minor Changes` / `Patch Changes`. Tidy the wording there if needed,
+then commit everything it touched as `release: vX.Y.Z`.
 
-If you forget, `scripts/check-version.mjs` fails the build during `prebuild`. That's
+The version lives in two places, `package.json` and `src/version.ts`, and they must
+match. `version-packages` writes both; if they ever diverge,
+`packages/toolkit/scripts/check-version.mjs` fails the build during `prebuild`. That's
 the safety net — but it fires in CI _after_ you've pushed the tag, and cleaning up a
-pushed bad tag is annoying, so get it right here.
+pushed bad tag is annoying, so don't bump either one by hand.
 
 ### 3. Get the changes onto `main`
 
@@ -177,8 +187,9 @@ Prereleases may be tagged from any branch — no merge to `main` needed. On the 
 branch:
 
 ```bash
-cd packages/toolkit && npm version 0.5.0-rc.1 --no-git-tag-version
-# set src/version.ts to 0.5.0-rc.1, commit both as "release: v0.5.0-rc.1"
+(cd packages/toolkit && npm version 0.5.0-rc.1 --no-git-tag-version)
+node scripts/sync-version.mjs   # writes 0.5.0-rc.1 into src/version.ts
+# commit both as "release: v0.5.0-rc.1"
 git push -u origin feature/live-preview
 pnpm preflight:tag        # accepts any branch for a prerelease version
 git tag -a v0.5.0-rc.1 -m "release: v0.5.0-rc.1" && git push origin v0.5.0-rc.1
@@ -188,6 +199,9 @@ Note `--no-git-tag-version` — without it npm creates its own tag and you end u
 two. Pick the version the feature will eventually ship as (a minor for a new feature)
 and count the `rc.N` up for each round of fixes.
 
+Prereleases bypass Changesets on purpose: don't run `version-packages` for an rc. The
+feature's changeset stays pending and lands in the changelog with the stable release.
+
 Installing it:
 
 ```bash
@@ -195,8 +209,10 @@ pnpm add @preprio/toolkit@rc          # newest rc
 pnpm add @preprio/toolkit@0.5.0-rc.1  # pin one exactly
 ```
 
-Going stable afterwards is a normal release: merge the feature, bump to `0.5.0` on
-`develop`, tag `v0.5.0` from `main`. The `rc` dist-tag keeps pointing at the last
+Going stable afterwards is a normal release: merge the feature, run
+`pnpm version-packages` on `develop`, tag `v0.5.0` from `main`. If `package.json`
+still holds the rc version at that point, Changesets bumps from it (a `minor` on
+`0.5.0-rc.1` gives `0.5.0`). The `rc` dist-tag keeps pointing at the last
 candidate; that is harmless, but it can be removed with
 `npm dist-tag rm @preprio/toolkit rc`.
 
@@ -211,7 +227,7 @@ upgrade. Entries from before `v0.4.0` predate this policy and shipped as minors.
 `1.0.0` is `0.4.3` plus live preview, the visual editor and fixes. Nothing was
 removed, renamed or narrowed, and no default changed; upgrading from any `0.4.x`,
 `0.5.0-rc.x` or `1.0.0-rc.x` is a version bump. The `PreprEnvironment` and `PreprHeaderName` types are
-deprecated and stay exported until `2.0.0`. See [`CHANGELOG.md`](./CHANGELOG.md).
+deprecated and stay exported until `2.0.0`. See [`CHANGELOG.md`](./packages/toolkit/CHANGELOG.md).
 
 ### 0.3.3 — no breaking changes
 
@@ -322,10 +338,13 @@ version. Deprecate instead.
 
 ## Things to know
 
-- **Version bumps and the changelog are manual.** If a second publishable package
-  ever lands in `packages/*`, consider
-  [Changesets](https://github.com/changesets/changesets) for per-package versioning,
-  changelogs, and release PRs.
-- **Release notes come from commit subjects.** Write conventional-commit style
+- **Versioning and the changelog come from [Changesets](https://github.com/changesets/changesets).**
+  Config is in `.changeset/config.json`; `.changeset/changelog.mjs` formats the
+  entries (the default generator minus commit hashes). Only `@preprio/toolkit` is
+  versioned — the private `examples/*` workspaces are skipped. Changesets only
+  versions here; publishing stays with the tag-triggered `Release` workflow, and
+  `changeset publish` is not used.
+- **GitHub release notes come from commit subjects.** Write conventional-commit style
   subjects (`fix:`, `feat:`, `chore:`) and the generated notes come out readable for
-  free.
+  free. The changelog is the curated, consumer-facing record; the GitHub release is
+  the commit log.
