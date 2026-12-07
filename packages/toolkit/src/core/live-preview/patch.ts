@@ -8,6 +8,7 @@ import {
   TEXT_BODY_FIELDS,
 } from './field-name';
 import type { LivePath, SnapshotIndex } from './index-snapshot';
+import { fieldShapesIn, toFieldShape } from './field-shape';
 import { resolveInternalLinks } from './internal-links';
 
 const INDEX_SEGMENT = /^\d+$/;
@@ -296,6 +297,25 @@ function patchAtPath(
 }
 
 /**
+ * A structured value for an empty field, in the shape the rest of `root`
+ * shows that field holds: the editor sends a single-asset field as a list.
+ */
+function emptyFieldValue(
+  root: unknown,
+  container: Record<string | number, unknown>,
+  key: string | number,
+  value: LiveValue,
+): LiveValue {
+  if (value === null || container[key] != null || Array.isArray(container)) {
+    return value;
+  }
+  const typename =
+    typeof container.__typename === 'string' ? container.__typename : null;
+  const shape = fieldShapesIn(root)(typename, String(key));
+  return toFieldShape(value, shape) as LiveValue;
+}
+
+/**
  * Write `value` at `fullPath`, cloning only along the path. The key must
  * already exist, scalars only replace scalars, and structured values keep
  * the queried shape.
@@ -322,7 +342,10 @@ export function writeAtPath(
   if (!(key in container)) return root;
   let next: unknown;
   if (value === null || typeof value === 'object') {
-    next = mergeStructured(container[key], value);
+    next = mergeStructured(
+      container[key],
+      emptyFieldValue(root, container, key, value),
+    );
   } else if (!isPatchable(container[key])) {
     return root;
   } else {

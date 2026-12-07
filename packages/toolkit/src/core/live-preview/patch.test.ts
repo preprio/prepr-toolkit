@@ -196,6 +196,85 @@ describe('patchSnapshot', () => {
     });
   });
 
+  describe('empty asset fields', () => {
+    const picked = [
+      { _id: 'x', url: 'https://cdn/new.jpg', width: 2, height: 2 },
+    ];
+    const page = (
+      sections: Array<Record<string, unknown>>,
+      extra: Record<string, unknown> = {},
+    ) => ({ Page: { _id: 'p', ...extra, sections } });
+    const imageOf = (result: unknown, i: number) =>
+      (result as { Page: { sections: Array<{ image: unknown }> } }).Page
+        .sections[i].image;
+
+    it('unwraps a list into an empty field that holds one asset on the same type', () => {
+      const snapshot = page([
+        {
+          __typename: 'SideBySide',
+          _id: 'old',
+          image: { url: 'https://cdn/a.jpg', width: 1, height: 1 },
+        },
+        { __typename: 'SideBySide', _id: 'new', image: null },
+      ]);
+      const result = patchSnapshot(
+        snapshot,
+        indexSnapshot(snapshot),
+        'new',
+        'image',
+        picked,
+      );
+      expect(imageOf(result, 1)).toEqual(picked[0]);
+    });
+
+    it('unwraps by the same key on other types when its type has no other entry', () => {
+      const snapshot = page(
+        [{ __typename: 'SideBySide', _id: 'new', image: null }],
+        { hero: { __typename: 'Hero', image: { url: 'https://cdn/h.jpg' } } },
+      );
+      const result = patchSnapshot(
+        snapshot,
+        indexSnapshot(snapshot),
+        'new',
+        'image',
+        picked,
+      );
+      expect(imageOf(result, 0)).toEqual(picked[0]);
+    });
+
+    it('keeps a list where the same type holds a list, whatever other types hold', () => {
+      const snapshot = page(
+        [
+          { __typename: 'Gallery', _id: 'old', image: [] },
+          { __typename: 'Gallery', _id: 'new', image: null },
+        ],
+        { hero: { __typename: 'Hero', image: { url: 'https://cdn/h.jpg' } } },
+      );
+      const result = patchSnapshot(
+        snapshot,
+        indexSnapshot(snapshot),
+        'new',
+        'image',
+        picked,
+      );
+      expect(imageOf(result, 1)).toEqual(picked);
+    });
+
+    it('keeps the list when nothing on the page shows the field holds one asset', () => {
+      const snapshot = page([
+        { __typename: 'SideBySide', _id: 'new', image: null },
+      ]);
+      const result = patchSnapshot(
+        snapshot,
+        indexSnapshot(snapshot),
+        'new',
+        'image',
+        picked,
+      );
+      expect(imageOf(result, 0)).toEqual(picked);
+    });
+  });
+
   describe('cleared assets', () => {
     const post = {
       Post: {
