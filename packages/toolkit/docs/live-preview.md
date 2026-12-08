@@ -29,7 +29,7 @@ Prepr editor (https://<you>.prepr.io)
            └─ Next.js server components, Astro: asks the server to render again with the changes
 ```
 
-1. The editor loads your preview URL in an iframe and sends a handshake. The toolkit accepts it only from `https://*.prepr.io` (or your `allowedEditorOrigins`).
+1. The editor loads your preview URL in an iframe and sends a handshake. The toolkit accepts it only from `https://*.prepr.io`, a Prepr pull-request environment (`https://<tenant>.pr-<number>.prepr.dev`), or your `allowedEditorOrigins`.
 2. The page announces that it supports live preview.
 3. While the editor types, it posts each changed field to the page, addressed by the item's `_id`.
 4. The toolkit applies the change to your query result and the page re-renders.
@@ -234,7 +234,7 @@ cannot find by itself, see [Visual editing](./visual-editing.md#marking-content-
   pages stay static.
 - **Only the Prepr editor can send changes.** Changes are accepted only from
   the window that frames your site, and only when its origin is
-  `https://*.prepr.io` (or one of your `allowedEditorOrigins`). They are validated as hostile input: link
+  `https://*.prepr.io`, a `https://<tenant>.pr-<number>.prepr.dev` pull-request environment, or one of your `allowedEditorOrigins`. They are validated as hostile input: link
   fields never take `javascript:`, `vbscript:` or `data:` URLs. HTML text is
   passed on as typed, like rich text from the API.
 - **One editor's changes never reach anyone else.** On the server-side

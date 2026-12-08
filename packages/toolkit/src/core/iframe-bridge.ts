@@ -186,15 +186,29 @@ export interface IframeBridge {
 const EDITOR_BASE_DOMAIN = 'prepr.io';
 
 /**
- * True for `https://<label>.prepr.io` — exactly one subdomain label, HTTPS,
- * default port.
+ * Base domain of Prepr's pull-request environments, where a tenant editor
+ * runs at `<tenant>.pr-<number>.prepr.dev`.
+ */
+const PR_EDITOR_BASE_DOMAIN = 'prepr.dev';
+
+// A pull-request environment label: `pr-` followed by digits only.
+const PR_LABEL = /^pr-\d+$/;
+
+// One non-empty DNS label (no dots).
+const isLabel = (label: string | undefined): boolean =>
+  !!label && !label.includes('.');
+
+/**
+ * True for `https://<label>.prepr.io` — exactly one subdomain label — and for
+ * `https://<label>.pr-<number>.prepr.dev`, a tenant editor in a Prepr
+ * pull-request environment. HTTPS and the default port only.
  *
  * Parsed with `URL` rather than matched as a string. A raw
  * `origin.endsWith('.prepr.io')` accepts `https://attacker.com/?x=https://
  * acme.prepr.io` and plain-HTTP origins, and matching on the whole origin
  * string rather than the parsed hostname is how those slip through.
  *
- * The single-label rule additionally rules out nested hosts such as
+ * The fixed depth additionally rules out nested hosts such as
  * `foo.stream.prepr.io` and `cdn.tracking.prepr.io`. Tenant editors are always
  * one label deep, so nothing legitimate is lost, and asset/CDN subdomains stay
  * unable to drive the toolbar even if content on them is ever attacker-shaped.
@@ -222,12 +236,14 @@ export function isAllowedEditorOrigin(
   // survives into url.port, and "null" (sandboxed/opaque) fails URL parsing.
   if (url.protocol !== 'https:' || url.port !== '') return false;
 
+  const host = url.hostname;
   const suffix = `.${EDITOR_BASE_DOMAIN}`;
-  if (!url.hostname.endsWith(suffix)) return false;
+  if (host.endsWith(suffix)) return isLabel(host.slice(0, -suffix.length));
 
-  const label = url.hostname.slice(0, -suffix.length);
-  // Exactly one non-empty label, no nested subdomains.
-  return label.length > 0 && !label.includes('.');
+  const prSuffix = `.${PR_EDITOR_BASE_DOMAIN}`;
+  if (!host.endsWith(prSuffix)) return false;
+  const labels = host.slice(0, -prSuffix.length).split('.');
+  return labels.length === 2 && isLabel(labels[0]) && PR_LABEL.test(labels[1]);
 }
 
 /**

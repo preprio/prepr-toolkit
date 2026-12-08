@@ -65,6 +65,42 @@ describe('createIframeBridge — editor origin validation', () => {
     }
   });
 
+  it('accepts a tenant editor in a Prepr pull-request environment', () => {
+    for (const tenant of [
+      'https://acme.pr-10056.prepr.dev',
+      'https://marketing-site-prepr-bv.pr-1.prepr.dev',
+    ]) {
+      const s = createToolbarStore();
+      const b = createIframeBridge(s);
+      b.start();
+      postFrom(tenant, { event: 'prepr:initVE' });
+      expect(s.get().previewMode, `${tenant} must be trusted`).toBe(true);
+      b.stop();
+    }
+  });
+
+  it('rejects prepr.dev origins outside the pull-request shape', () => {
+    for (const near of [
+      'https://prepr.dev',
+      'https://acme.prepr.dev',
+      'https://pr-10056.prepr.dev',
+      'https://acme.pr-.prepr.dev',
+      'https://acme.pr-12a.prepr.dev',
+      'https://acme.staging.prepr.dev',
+      'https://a.b.pr-10056.prepr.dev',
+      'https://acme.pr-10056.prepr.dev.attacker.com',
+      'http://acme.pr-10056.prepr.dev',
+      'https://acme.pr-10056.prepr.dev:8443',
+    ]) {
+      const s = createToolbarStore();
+      const b = createIframeBridge(s);
+      b.start();
+      postFrom(near, { event: 'prepr:initVE' });
+      expect(s.get().previewMode, `${near} must not be trusted`).toBe(false);
+      b.stop();
+    }
+  });
+
   it('rejects lookalike and nested origins', () => {
     for (const near of [
       // Suffix-match traps: all of these pass a naive endsWith/includes check.
