@@ -9,7 +9,12 @@ import type { QueryInput } from '../core/live-preview/query-document';
 import { annotateEditLinks } from '../core/live-preview/edit-links';
 import * as React from 'react';
 
-import { hasLiveLog, LIVE_LOG_COOKIE, takeLiveLog } from './live-log';
+import {
+  LIVE_LOG_COOKIE,
+  type LiveLogInfo,
+  peekLiveLog,
+  takeLiveLog,
+} from './live-log';
 import {
   getActiveSegmentFromHeaders,
   getActiveVariantFromHeaders,
@@ -93,6 +98,28 @@ const cacheForRender =
   (React as { cache?: <F extends (...args: never[]) => unknown>(fn: F) => F })
     .cache ?? (<F>(fn: F): F => fn);
 
+const rethrowNextControlFlow = (error: unknown): void =>
+  (
+    navigation as { unstable_rethrow?: (error: unknown) => void }
+  ).unstable_rethrow?.(error);
+
+/**
+ * The live-log token of this render, or undefined when it is not a server
+ * action re-render. Only a server action re-render may see a log, never a
+ * plain GET that replays an unconsumed token.
+ */
+async function readLiveToken(): Promise<string | undefined> {
+  if (!(await headers()).has(HEADER_NEXT_ACTION)) return undefined;
+  return (await cookies()).get(LIVE_LOG_COOKIE)?.value;
+}
+
+// Read once per render, before the log is taken: a taken log no longer
+// counts, and later queries of the same render must still see it as one for
+// unsaved changes.
+const getLiveRender = cacheForRender(async (): Promise<LiveLogInfo | null> =>
+  peekLiveLog(await readLiveToken()),
+);
+
 /**
  * Unsaved changes the Prepr editor sent for this render, or an empty list.
  * Reads the request, which makes the route dynamic.
@@ -101,16 +128,12 @@ export const getPreprLiveLog = cacheForRender(
   async (): Promise<LivePatch[]> => {
     let token: string | undefined;
     try {
-      // Only a server action re-render may see a log, never a plain GET that
-      // replays an unconsumed token.
-      if (!(await headers()).has(HEADER_NEXT_ACTION)) return [];
-      token = (await cookies()).get(LIVE_LOG_COOKIE)?.value;
+      await getLiveRender();
+      token = await readLiveToken();
     } catch (error) {
       // Next's control-flow throws (dynamic rendering) must reach Next.
       // Anything else means there is no request, e.g. at build time.
-      (
-        navigation as { unstable_rethrow?: (error: unknown) => void }
-      ).unstable_rethrow?.(error);
+      rethrowNextControlFlow(error);
       return [];
     }
     return takeLiveLog(token);
@@ -146,6 +169,14 @@ export interface LivePreviewFetchKey {
   query: QueryInput;
   /** Its variables. */
   variables?: Record<string, unknown>;
+  /**
+   * Anything else the fetcher sends that changes the response: the GraphQL
+   * endpoint or environment, `Prepr-Locale`, segments the app sets itself.
+   * Must serialize with `JSON.stringify`; it only names the stored response
+   * and is never sent. The incoming Prepr headers (segment, A/B variant,
+   * visitor) are already part of the key.
+   */
+  scope?: unknown;
 }
 
 export interface LivePreviewFetchOptions {
@@ -184,11 +215,14 @@ function queryKey(query: QueryInput): string {
 function responseKey(
   key: LivePreviewFetchKey,
   preprHeaders: PreprHeaders,
+  revision: string,
 ): string | null {
   try {
     return JSON.stringify([
+      revision,
       queryKey(key.query),
       key.variables ?? null,
+      key.scope ?? null,
       // Segment, A/B variant and visitor decide what Prepr returns.
       Object.entries(preprHeaders).sort(([a], [b]) => (a < b ? -1 : 1)),
     ]);
@@ -212,17 +246,21 @@ function responseKey(
  * const page = await normalizeQuery(GetPageDocument, data, { enabled: isPreview });
  * ```
  *
- * A render for unsaved changes gets the response of the last full render of
- * the same query, variables and Prepr headers; `normalizeQuery` puts the
- * changes on top. Every other render (a page load, a save) runs the fetcher
- * and stores what it returns. Stored content is not changed by typing, so
- * the page shows the same as without this helper.
+ * The first render for unsaved changes runs the fetcher and keeps the
+ * response; later renders for unsaved changes to the same saved content
+ * reuse it, and `normalizeQuery` puts the changes on top. A save starts over:
+ * `PreprRefresh` names the saved content with a revision that changes on
+ * every save, and a response is reused only within its revision, so content
+ * fetched before a save is never shown after it, on any server instance.
+ * Renders without unsaved changes (a page load, the refresh after a save)
+ * always run the fetcher and keep nothing.
  *
  * Responses are kept in the memory of the server process, a few at a time
  * and for a few minutes; another instance or an expired response runs the
  * fetcher. Treat the returned value as read-only: renders share it. Keys
- * must tell responses apart, so include every variable the fetcher uses.
- * Server-only.
+ * must tell responses apart: include every variable the fetcher uses, and
+ * put whatever else it sends that changes the response (endpoint, locale,
+ * app-set headers) in `scope`. Server-only.
  */
 export async function livePreviewFetch<T>(
   key: LivePreviewFetchKey,
@@ -230,35 +268,31 @@ export async function livePreviewFetch<T>(
   options: LivePreviewFetchOptions = {},
 ): Promise<T> {
   if (!options.enabled) return fetcher();
-  let unsaved: boolean;
+  let live: LiveLogInfo | null;
   let preprHeaders: PreprHeaders;
   try {
-    const h = await readHeaders();
-    preprHeaders = getPreprHeadersFromHeaders(h);
+    preprHeaders = getPreprHeadersFromHeaders(await readHeaders());
     // Looked up without taking the log, which is single-use and belongs to
     // `normalizeQuery`.
-    unsaved =
-      h.has(HEADER_NEXT_ACTION) &&
-      hasLiveLog((await cookies()).get(LIVE_LOG_COOKIE)?.value);
+    live = await getLiveRender();
   } catch (error) {
-    (
-      navigation as { unstable_rethrow?: (error: unknown) => void }
-    ).unstable_rethrow?.(error);
+    rethrowNextControlFlow(error);
     return fetcher();
   }
-  const id = responseKey(key, preprHeaders);
+  // Without a revision nothing tells a stored response from one fetched
+  // before the editor's last save.
+  if (!live?.revision) return fetcher();
+  const id = responseKey(key, preprHeaders, live.revision);
   if (id === null) return fetcher();
 
   const now = Date.now();
-  if (unsaved) {
-    const stored = storedResponses.get(id);
-    if (stored && stored.expires > now) return stored.value as T;
-  }
+  const stored = storedResponses.get(id);
+  if (stored && stored.expires > now) return stored.value as T;
   const value = await fetcher();
   // Re-inserted so insertion order stays age order.
   storedResponses.delete(id);
-  for (const [other, stored] of storedResponses) {
-    if (stored.expires > now && storedResponses.size < MAX_STORED_RESPONSES) {
+  for (const [other, entry] of storedResponses) {
+    if (entry.expires > now && storedResponses.size < MAX_STORED_RESPONSES) {
       break;
     }
     storedResponses.delete(other);
