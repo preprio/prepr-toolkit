@@ -1113,6 +1113,74 @@ describe('createVisualEditor', () => {
     expect(alt.defaultPrevented).toBe(false);
   });
 
+  describe('in the top layer', () => {
+    // happy-dom has no popover API; these stand in for the browser's.
+    let shown: Element[];
+
+    beforeEach(() => {
+      shown = [];
+      const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+      proto.showPopover = function (this: HTMLElement) {
+        shown.push(this);
+        this.setAttribute('data-test-popover-open', '');
+      };
+      proto.hidePopover = function (this: HTMLElement) {
+        this.removeAttribute('data-test-popover-open');
+      };
+    });
+
+    afterEach(() => {
+      const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+      delete proto.showPopover;
+      delete proto.hidePopover;
+    });
+
+    const host = (): HTMLElement =>
+      document.querySelector<HTMLElement>('prepr-visual-editor')!;
+
+    it('shows its chrome as a manual popover, so modal dialogs cannot cover it', () => {
+      editor.start();
+      expect(host().getAttribute('popover')).toBe('manual');
+      expect(shown).toEqual([host()]);
+    });
+
+    it('moves back on top when a dialog opens after it', async () => {
+      editor.start();
+      const dialog = document.createElement('dialog');
+      document.body.appendChild(dialog);
+      dialog.setAttribute('open', '');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(shown).toEqual([host(), host()]);
+    });
+
+    it('moves back on top when a popover opens after it, ignoring its own toggles', () => {
+      editor.start();
+      const popover = document.createElement('div');
+      document.body.appendChild(popover);
+      const toggle = (target: Element, newState: string): void => {
+        const e = new Event('toggle');
+        Object.assign(e, { newState });
+        target.dispatchEvent(e);
+      };
+      toggle(popover, 'closed');
+      toggle(host(), 'open');
+      expect(shown).toHaveLength(1);
+      toggle(popover, 'open');
+      expect(shown).toHaveLength(2);
+    });
+
+    it('stops following the top layer once stopped', async () => {
+      editor.start();
+      editor.stop();
+      const dialog = document.createElement('dialog');
+      document.body.appendChild(dialog);
+      dialog.setAttribute('open', '');
+      document.dispatchEvent(new Event('fullscreenchange'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(shown).toHaveLength(1);
+    });
+  });
+
   describe('when content changes under an outline', () => {
     // A mutation is delivered as a microtask; the outline follows within two
     // frames (one to react, one to measure).
