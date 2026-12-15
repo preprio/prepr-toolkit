@@ -1,7 +1,12 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { putLiveLog, takeLiveLog as readLiveLog } from './live-log';
+import {
+  parseRevision,
+  peekLiveLog,
+  putLiveLog,
+  takeLiveLog as readLiveLog,
+} from './live-log';
 
 const log = [
   { type: 'field' as const, itemId: 'a', field: 'title', value: 'x' },
@@ -40,5 +45,32 @@ describe('live log handover', () => {
     const first = putLiveLog(log);
     for (let i = 0; i < 60; i++) putLiveLog(log);
     expect(readLiveLog(first)).toEqual([]);
+  });
+
+  it('counts a slot as unsaved changes only while its log is waiting', () => {
+    const revision = 'f'.repeat(32);
+    const token = putLiveLog(log, revision);
+    expect(peekLiveLog(token)).toEqual({ revision });
+    readLiveLog(token);
+    expect(peekLiveLog(token)).toBeNull();
+    expect(peekLiveLog(putLiveLog(log))).toEqual({ revision: null });
+    expect(peekLiveLog(undefined)).toBeNull();
+    expect(peekLiveLog('0'.repeat(32))).toBeNull();
+  });
+
+  it('accepts only well-formed revisions', () => {
+    expect(parseRevision('0123456789abcdef'.repeat(2))).toBe(
+      '0123456789abcdef'.repeat(2),
+    );
+    for (const bad of [
+      undefined,
+      null,
+      42,
+      '',
+      'A'.repeat(32),
+      'a'.repeat(33),
+      {},
+    ])
+      expect(parseRevision(bad)).toBeNull();
   });
 });
