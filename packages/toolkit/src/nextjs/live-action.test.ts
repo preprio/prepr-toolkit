@@ -35,6 +35,19 @@ const PREVIEW_ACTION = {
 };
 let requestHeaders = new Headers(PREVIEW_ACTION);
 
+// React's `cache` memoizes per server render. Next.js re-renders the route
+// inside the server action's own request, so one request is one render here.
+vi.mock('react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react')>()),
+  cache: <R>(fn: () => R) => {
+    const perRender = new WeakMap<Headers, R>();
+    return (): R => {
+      if (!perRender.has(requestHeaders)) perRender.set(requestHeaders, fn());
+      return perRender.get(requestHeaders) as R;
+    };
+  },
+}));
+
 vi.mock('next/navigation', () => ({
   unstable_rethrow: (error: unknown) => {
     if ((error as { digest?: string })?.digest === 'DYNAMIC_SERVER_USAGE') {
@@ -217,11 +230,17 @@ function entryOf(value: string): string | null {
 }
 
 describe('livePreviewFetch', () => {
-  const typing = async (value: string) => {
+  // The client's content revision; `PreprRefresh` starts a new one on save.
+  let revision = 'a'.repeat(32);
+  const save = () => {
+    revision = Math.random().toString(16).slice(2).padEnd(32, '0');
+  };
+  const typing = async (value: string, ...options: [unknown?]) => {
     requestHeaders = new Headers(PREVIEW_ACTION);
-    await syncPreprLiveLog([
-      { type: 'field', itemId: 'p', field: 'title', value },
-    ]);
+    await syncPreprLiveLog(
+      [{ type: 'field', itemId: 'p', field: 'title', value }],
+      options.length ? options[0] : { revision },
+    );
   };
   // The same visitor's request without unsaved changes: a load or a save.
   const pageLoad = () => {
@@ -231,53 +250,138 @@ describe('livePreviewFetch', () => {
 
   beforeEach(() => {
     jar.clear();
+    save();
     pageLoad();
   });
 
-  it('reuses the last full render for unsaved changes, with the changes on top', async () => {
+  it('never serves a response from before the last save, also when another instance handled the refresh', async () => {
+    // Two server instances behind one deployment: each has its own memory.
+    vi.resetModules();
+    const instanceX = await import('./server');
+    vi.resetModules();
+    const instanceY = await import('./server');
+    vi.resetModules();
+    const actionY = await import('./live-action');
+
+    let content = { Section: ['A', 'B', 'C'] };
+    const fetcher = vi.fn(async () => content);
+    const key = { query: QUERY, variables: { slug: 'home' } };
+
+    // Y renders the page and an unsaved change.
+    pageLoad();
+    await instanceY.livePreviewFetch(key, fetcher, { enabled: true });
+    requestHeaders = new Headers(PREVIEW_ACTION);
+    await actionY.syncPreprLiveLog(
+      [{ type: 'field', itemId: 'p', field: 'title', value: 'x' }],
+      { revision },
+    );
+    await instanceY.livePreviewFetch(key, fetcher, { enabled: true });
+
+    // The editor removes B and saves; the refresh lands on X.
+    content = { Section: ['A', 'C'] };
+    save();
+    pageLoad();
+    expect(
+      await instanceX.livePreviewFetch(key, fetcher, { enabled: true }),
+    ).toEqual({ Section: ['A', 'C'] });
+
+    // The next unsaved change lands on Y again.
+    requestHeaders = new Headers(PREVIEW_ACTION);
+    await actionY.syncPreprLiveLog(
+      [{ type: 'field', itemId: 'p', field: 'title', value: 'y' }],
+      { revision },
+    );
+    expect(
+      await instanceY.livePreviewFetch(key, fetcher, { enabled: true }),
+    ).toEqual({ Section: ['A', 'C'] });
+  });
+
+  it('reuses a response for unsaved changes to the same saved content, with the changes on top', async () => {
     const key = { query: QUERY, variables: { slug: 'reuse' } };
     const fetcher = vi.fn(async () => ({ Post: { _id: 'p', title: 'Old' } }));
-    const first = await livePreviewFetch(key, fetcher, { enabled: true });
+    await livePreviewFetch(key, fetcher, { enabled: true });
 
     await typing('New');
+    const first = await livePreviewFetch(key, fetcher, { enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await typing('Newer');
     const again = await livePreviewFetch(key, fetcher, { enabled: true });
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
     expect(again).toBe(first);
     const page = await normalizeQuery(QUERY, again, { enabled: true });
-    expect(page.Post.title).toBe('New');
+    expect(page.Post.title).toBe('Newer');
     // The stored response is untouched for the next keystroke.
     expect(first.Post.title).toBe('Old');
-    // A later query of the same render, after the log was taken.
+    // A later query of the same render, after the log was taken, still
+    // counts as one for unsaved changes.
     const other = { query: QUERY, variables: { slug: 'reuse-2' } };
-    pageLoad();
     await livePreviewFetch(other, fetcher, { enabled: true });
-    await typing('Newer');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    await typing('Newest');
     await normalizeQuery(QUERY, again, { enabled: true });
     await livePreviewFetch(other, fetcher, { enabled: true });
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
-  it('fetches again on every render without unsaved changes', async () => {
+  it('fetches again on every render without unsaved changes, and keeps nothing from them', async () => {
     const key = { query: QUERY, variables: { slug: 'save' } };
     const fetcher = vi
       .fn<() => Promise<typeof data>>()
       .mockResolvedValueOnce({ Post: { _id: 'p', title: 'Old' } })
+      .mockResolvedValueOnce({ Post: { _id: 'p', title: 'Saved' } })
       .mockResolvedValueOnce({ Post: { _id: 'p', title: 'Saved' } });
     await livePreviewFetch(key, fetcher, { enabled: true });
     // A save refreshes the route: a render without a log.
+    save();
+    pageLoad();
     const saved = await livePreviewFetch(key, fetcher, { enabled: true });
     expect(saved.Post.title).toBe('Saved');
 
     await typing('Typed');
     const typed = await livePreviewFetch(key, fetcher, { enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(typed.Post.title).toBe('Saved');
+  });
+
+  it('starts over after a save on the same instance', async () => {
+    const key = { query: QUERY, variables: { slug: 'resave' } };
+    let title = 'Old';
+    const fetcher = vi.fn(async () => ({ Post: { _id: 'p', title } }));
+    await typing('a');
+    await livePreviewFetch(key, fetcher, { enabled: true });
+    title = 'Saved';
+    save();
+    await typing('b');
+    const after = await livePreviewFetch(key, fetcher, { enabled: true });
+    expect(after.Post.title).toBe('Saved');
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect(typed).toBe(saved);
+  });
+
+  it('reuses nothing for a log sent without a valid revision', async () => {
+    const key = { query: QUERY, variables: { slug: 'no-revision' } };
+    const fetcher = vi.fn(async () => data);
+    for (const options of [
+      undefined,
+      null,
+      'nope',
+      { revision: 42 },
+      { revision: '../etc' },
+      { revision: 'A'.repeat(32) },
+    ]) {
+      await typing('New', options);
+      await livePreviewFetch(key, fetcher, { enabled: true });
+      await typing('New', options);
+      await livePreviewFetch(key, fetcher, { enabled: true });
+    }
+    expect(fetcher).toHaveBeenCalledTimes(12);
   });
 
   it('keeps variables, queries and Prepr headers apart', async () => {
     const fetcher = vi.fn(async () => ({ Post: { _id: 'p', title: 'Old' } }));
     const key = { query: QUERY, variables: { slug: 'apart' } };
+    await typing('New');
     await livePreviewFetch(key, fetcher, { enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(1);
 
     await typing('New');
     await livePreviewFetch(
@@ -299,11 +403,16 @@ describe('livePreviewFetch', () => {
     requestHeaders.set('Prepr-Segments', 'vip');
     await livePreviewFetch(key, fetcher, { enabled: true });
     expect(fetcher).toHaveBeenCalledTimes(4);
+
+    await typing('New');
+    await livePreviewFetch(key, fetcher, { enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
   it('runs the fetcher untouched unless enabled, without reading the request', async () => {
     const key = { query: QUERY, variables: { slug: 'off' } };
     const fetcher = vi.fn(async () => data);
+    await typing('New');
     await livePreviewFetch(key, fetcher, { enabled: true });
     await typing('New');
     const headersModule = await import('next/headers');
@@ -317,6 +426,7 @@ describe('livePreviewFetch', () => {
 
   it('does not store a failed fetch', async () => {
     const key = { query: QUERY, variables: { slug: 'fail' } };
+    await typing('New');
     await expect(
       livePreviewFetch(key, () => Promise.reject(new Error('down')), {
         enabled: true,
@@ -332,6 +442,7 @@ describe('livePreviewFetch', () => {
     vi.useFakeTimers();
     const key = { query: QUERY, variables: { slug: 'old' } };
     const fetcher = vi.fn(async () => data);
+    await typing('New');
     await livePreviewFetch(key, fetcher, { enabled: true });
     vi.advanceTimersByTime(6 * 60_000);
     await typing('New');
@@ -344,13 +455,11 @@ describe('livePreviewFetch', () => {
     const loop: Record<string, unknown> = {};
     loop.self = loop;
     const fetcher = vi.fn(async () => data);
-    await livePreviewFetch({ query: QUERY, variables: loop }, fetcher, {
-      enabled: true,
-    });
+    const key = { query: QUERY, variables: loop };
     await typing('New');
-    await livePreviewFetch({ query: QUERY, variables: loop }, fetcher, {
-      enabled: true,
-    });
+    await livePreviewFetch(key, fetcher, { enabled: true });
+    await typing('New');
+    await livePreviewFetch(key, fetcher, { enabled: true });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

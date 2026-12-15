@@ -231,7 +231,8 @@ result that contains the item.
 **Optional: skip the Prepr request while an editor types.** Every unsaved
 change re-renders the route, and each render fetches its queries again
 although stored content has not changed. Wrap the fetch in
-`livePreviewFetch` to reuse the last response for those renders:
+`livePreviewFetch` to fetch once and reuse that response while the editor
+keeps typing:
 
 ```ts
 import { livePreviewFetch, normalizeQuery } from '@preprio/toolkit/nextjs';
@@ -244,12 +245,22 @@ const data = await livePreviewFetch(
 const page = await normalizeQuery(GetPageDocument, data, { enabled: preview });
 ```
 
-A page load and a save always run the fetcher; only renders for unsaved
-changes reuse its last response, per query, variables and Prepr headers
-(segment, A/B variant, visitor). Responses live in the memory of the server
-process for a few minutes, so a render on another instance fetches as usual.
-Include every variable the fetcher uses in the key, and do not modify the
-returned data. Most useful on pages with large or slow queries.
+The first render for unsaved changes runs the fetcher; the following ones
+reuse its response, per query, variables and Prepr headers
+(segment, A/B variant, visitor). A page load and the refresh after a save
+always run the fetcher. Every save starts over: `PreprRefresh` sends a
+content revision with the unsaved changes and starts a new one on save, and
+a response is reused only within its revision. So content fetched before a
+save never shows after it, also when the app runs on several server
+instances (Vercel, serverless): each instance fetches once after a save, then
+reuses. Responses live in the memory of the server process for at most five
+minutes.
+
+Put every variable the fetcher uses in the key's `variables`, plus anything
+else it sends that changes the response, such as the locale or environment:
+the key only names the stored response and is never sent, and two locales
+must not share one. Do not modify the returned data. Most useful on
+pages with large or slow queries.
 
 With `enabled` on, `normalizeQuery` reads the request on every call, which
 makes the route dynamic. With `enabled` off it does not read the request, so

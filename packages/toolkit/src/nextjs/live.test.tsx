@@ -13,9 +13,13 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { syncPreprLiveLog } = vi.hoisted(() => ({
-  syncPreprLiveLog: vi.fn(async (_log: unknown): Promise<boolean> => true),
+  syncPreprLiveLog: vi.fn(
+    async (_log: unknown, _options?: unknown): Promise<boolean> => true,
+  ),
 }));
 vi.mock('./live-action', () => ({ syncPreprLiveLog }));
+
+const REVISION = { revision: expect.stringMatching(/^[0-9a-f]{32}$/) };
 
 const refresh = vi.fn();
 vi.mock('next/navigation', () => ({
@@ -442,9 +446,60 @@ describe('PreprRefresh', () => {
     });
 
     expect(syncPreprLiveLog).toHaveBeenCalledTimes(1);
-    expect(syncPreprLiveLog).toHaveBeenCalledWith([
-      { type: 'field', itemId: 'p', field: 'title', value: 'a' },
-    ]);
+    expect(syncPreprLiveLog).toHaveBeenCalledWith(
+      [{ type: 'field', itemId: 'p', field: 'title', value: 'a' }],
+      REVISION,
+    );
+    vi.useRealTimers();
+  });
+
+  it('sends a new content revision after every save, so no server reuses a response from before it', async () => {
+    vi.useFakeTimers();
+    stubFramed();
+    syncPreprLiveLog.mockClear();
+    await render(<PreprRefresh enabled />);
+    await liveStarted();
+    const type = async (value: string) => {
+      await React.act(async () => {
+        post({
+          event: 'prepr:fieldChange',
+          itemId: 'p',
+          field: 'title',
+          value,
+        });
+        await vi.advanceTimersByTimeAsync(1);
+      });
+    };
+    const revisionOf = (call: number) =>
+      (syncPreprLiveLog.mock.calls[call]?.[1] as { revision: string }).revision;
+
+    await React.act(async () => {
+      post({ event: 'prepr:initVE' });
+    });
+    await type('a');
+    await type('ab');
+    expect(revisionOf(0)).toMatch(/^[0-9a-f]{32}$/);
+    expect(revisionOf(1)).toBe(revisionOf(0));
+
+    await React.act(async () => {
+      post({ event: 'prepr:itemChanged', itemId: 'p' });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await type('abc');
+    expect(revisionOf(2)).toMatch(/^[0-9a-f]{32}$/);
+    expect(revisionOf(2)).not.toBe(revisionOf(0));
+
+    // A save with nothing unsaved still starts a new revision.
+    await React.act(async () => {
+      post({ event: 'prepr:itemChanged', itemId: 'p' });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await React.act(async () => {
+      post({ event: 'prepr:itemChanged', itemId: 'p' });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await type('abcd');
+    expect(revisionOf(3)).not.toBe(revisionOf(2));
     vi.useRealTimers();
   });
 
@@ -470,9 +525,10 @@ describe('PreprRefresh', () => {
     });
 
     expect(syncPreprLiveLog).toHaveBeenCalledTimes(1);
-    expect(syncPreprLiveLog).toHaveBeenCalledWith([
-      { type: 'field', itemId: 'p', field: 'title', value: 'abc' },
-    ]);
+    expect(syncPreprLiveLog).toHaveBeenCalledWith(
+      [{ type: 'field', itemId: 'p', field: 'title', value: 'abc' }],
+      REVISION,
+    );
     vi.useRealTimers();
   });
 
@@ -548,9 +604,10 @@ describe('PreprRefresh', () => {
     });
 
     expect(syncPreprLiveLog).toHaveBeenCalledTimes(2);
-    expect(syncPreprLiveLog).toHaveBeenLastCalledWith([
-      { type: 'field', itemId: 'p', field: 'title', value: 'ab' },
-    ]);
+    expect(syncPreprLiveLog).toHaveBeenLastCalledWith(
+      [{ type: 'field', itemId: 'p', field: 'title', value: 'ab' }],
+      REVISION,
+    );
     vi.useRealTimers();
   });
 

@@ -17,6 +17,8 @@ const TOKEN_PATTERN = /^[0-9a-f]{32}$/;
 
 interface Slot {
   log: LivePatch[];
+  /** The client's content revision when it sent the log, if valid. */
+  revision: string | null;
   expires: number;
 }
 
@@ -42,8 +44,14 @@ function prune(map: Map<string, Slot>, now: number): void {
   }
 }
 
-/** Store a validated log and return the token that retrieves it. */
-export function putLiveLog(log: LivePatch[]): string {
+/**
+ * Store a validated log, with the content revision the client sent it under,
+ * and return the token that retrieves it.
+ */
+export function putLiveLog(
+  log: LivePatch[],
+  revision: string | null = null,
+): string {
   const map = slots();
   const now = Date.now();
   prune(map, now);
@@ -52,7 +60,7 @@ export function putLiveLog(log: LivePatch[]): string {
   const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(
     '',
   );
-  map.set(token, { log, expires: now + TTL_MS });
+  map.set(token, { log, revision, expires: now + TTL_MS });
   return token;
 }
 
@@ -67,19 +75,32 @@ export function takeLiveLog(token: string | undefined): LivePatch[] {
   const now = Date.now();
   prune(map, now);
   if (!slot || slot.expires <= now) return [];
-  const { log } = slot;
-  // The emptied slot stays until it expires, so the rest of the render can
-  // still tell it is one for unsaved changes.
-  slot.log = [];
-  return log;
+  map.delete(token);
+  return slot.log;
+}
+
+export interface LiveLogInfo {
+  /** The client's content revision, or null when it sent none or a bad one. */
+  revision: string | null;
 }
 
 /**
- * Whether `token` belongs to a render for unsaved changes: its log is waiting
- * or was taken moments ago. Takes nothing.
+ * What a render for unsaved changes needs to know before it takes the log:
+ * null unless a log is waiting under `token`. Takes nothing. Callers memoize
+ * the result per render and read it before `takeLiveLog`, since a taken log
+ * no longer counts.
  */
-export function hasLiveLog(token: string | undefined): boolean {
-  if (!token || !TOKEN_PATTERN.test(token)) return false;
+export function peekLiveLog(token: string | undefined): LiveLogInfo | null {
+  if (!token || !TOKEN_PATTERN.test(token)) return null;
   const slot = slots().get(token);
-  return slot !== undefined && slot.expires > Date.now();
+  if (!slot || slot.expires <= Date.now() || !slot.log.length) return null;
+  return { revision: slot.revision };
+}
+
+/**
+ * A content revision from the client, or null for anything that is not one:
+ * the value arrives through a server action anyone can call.
+ */
+export function parseRevision(value: unknown): string | null {
+  return typeof value === 'string' && TOKEN_PATTERN.test(value) ? value : null;
 }

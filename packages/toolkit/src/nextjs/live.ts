@@ -169,7 +169,12 @@ export function PreprRefresh({
         if (log.length) sync.schedule(log);
         else sync.reset();
       });
-      const offInvalidate = started.onInvalidate(() => router.refresh());
+      const offInvalidate = started.onInvalidate(() => {
+        // Also for a save without unsaved changes, before the refresh: any
+        // response the server kept for this revision predates the save.
+        sync.newRevision();
+        router.refresh();
+      });
       unsubscribe = () => {
         offLog();
         offInvalidate();
@@ -307,6 +312,17 @@ function watchClientRenders(watched: LiveStore): void {
 }
 
 /**
+ * A random name for the saved content the editor's unsaved changes apply to.
+ * Random rather than a timestamp, so nobody can guess one and have the server
+ * keep a response under it ahead of time.
+ */
+function createRevision(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
  * Sends the latest log after `debounceMs` without a newer one, one request
  * at a time, so renders never pile up behind fast typing and the last state
  * always reaches the server.
@@ -335,6 +351,10 @@ function createLogSync(debounceMs: number) {
   // says whether it came back unbroken.
   let endSettling: ((good: boolean) => void) | null = null;
   let settlingWatched = false;
+  // Sent with every log. The server reuses a Prepr response only within one
+  // revision, and a save starts a new one, so a response kept by any server
+  // instance before the save never shows after it.
+  let revision = createRevision();
 
   const stopAll = (): void => {
     stopInFlight?.();
@@ -368,7 +388,7 @@ function createLogSync(debounceMs: number) {
     let failed = false;
     let supported = true;
     try {
-      supported = (await syncPreprLiveLog(log)) !== false;
+      supported = (await syncPreprLiveLog(log, { revision })) !== false;
     } catch (error) {
       failed = true;
       debug.log('sending unsaved changes failed', error as object);
@@ -450,8 +470,13 @@ function createLogSync(debounceMs: number) {
       timer = null;
       stopAll();
     },
+    /** The saved content changed: responses kept until now are stale. */
+    newRevision(): void {
+      revision = createRevision();
+    },
     /** After a save: the stored content is what renders now. */
     reset(): void {
+      this.newRevision();
       this.cancel();
       lastGood = [];
       setQuarantined([]);
