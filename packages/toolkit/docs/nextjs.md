@@ -238,15 +238,15 @@ keeps typing:
 import { livePreviewFetch, normalizeQuery } from '@preprio/toolkit/nextjs';
 
 const data = await livePreviewFetch(
-  { query: GetPageDocument, variables: { slug }, scope: { locale } },
-  () => fetchFromPrepr(GetPageDocument, { slug, locale }),
+  { query: GetPageDocument, variables: { slug } },
+  () => fetchFromPrepr(GetPageDocument, { slug }),
   { enabled: preview },
 );
 const page = await normalizeQuery(GetPageDocument, data, { enabled: preview });
 ```
 
 The first render for unsaved changes runs the fetcher; the following ones
-reuse its response, per query, variables, `scope` and Prepr headers
+reuse its response, per query, variables and Prepr headers
 (segment, A/B variant, visitor). A page load and the refresh after a save
 always run the fetcher. Every save starts over: `PreprRefresh` sends a
 content revision with the unsaved changes and starts a new one on save, and
@@ -256,10 +256,10 @@ instances (Vercel, serverless): each instance fetches once after a save, then
 reuses. Responses live in the memory of the server process for at most five
 minutes.
 
-Include every variable the fetcher uses in the key, and put whatever else it
-sends that changes the response in `scope`: the endpoint or environment,
-`Prepr-Locale`, segments your app sets itself. `scope` only names the stored
-response and is never sent. Do not modify the returned data. Most useful on
+Put every variable the fetcher uses in the key's `variables`, plus anything
+else it sends that changes the response, such as the locale or environment:
+the key only names the stored response and is never sent, and two locales
+must not share one. Do not modify the returned data. Most useful on
 pages with large or slow queries.
 
 With `enabled` on, `normalizeQuery` reads the request on every call, which

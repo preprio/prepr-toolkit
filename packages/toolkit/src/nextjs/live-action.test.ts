@@ -376,7 +376,7 @@ describe('livePreviewFetch', () => {
     expect(fetcher).toHaveBeenCalledTimes(12);
   });
 
-  it('keeps variables, scopes, queries and Prepr headers apart', async () => {
+  it('keeps variables, queries and Prepr headers apart', async () => {
     const fetcher = vi.fn(async () => ({ Post: { _id: 'p', title: 'Old' } }));
     const key = { query: QUERY, variables: { slug: 'apart' } };
     await typing('New');
@@ -400,22 +400,13 @@ describe('livePreviewFetch', () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
 
     await typing('New');
-    await livePreviewFetch({ ...key, scope: { locale: 'nl-NL' } }, fetcher, {
-      enabled: true,
-    });
+    requestHeaders.set('Prepr-Segments', 'vip');
+    await livePreviewFetch(key, fetcher, { enabled: true });
     expect(fetcher).toHaveBeenCalledTimes(4);
 
     await typing('New');
-    requestHeaders.set('Prepr-Segments', 'vip');
     await livePreviewFetch(key, fetcher, { enabled: true });
-    expect(fetcher).toHaveBeenCalledTimes(5);
-
-    await typing('New');
-    await livePreviewFetch(key, fetcher, { enabled: true });
-    await livePreviewFetch({ ...key, scope: { locale: 'nl-NL' } }, fetcher, {
-      enabled: true,
-    });
-    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
   it('runs the fetcher untouched unless enabled, without reading the request', async () => {
@@ -460,19 +451,15 @@ describe('livePreviewFetch', () => {
     vi.useRealTimers();
   });
 
-  it('falls back to the fetcher for keys that cannot name a response', async () => {
+  it('falls back to the fetcher for variables that cannot name a response', async () => {
     const loop: Record<string, unknown> = {};
     loop.self = loop;
     const fetcher = vi.fn(async () => data);
-    for (const key of [
-      { query: QUERY, variables: loop },
-      { query: QUERY, scope: 1n },
-    ]) {
-      await typing('New');
-      await livePreviewFetch(key, fetcher, { enabled: true });
-      await typing('New');
-      await livePreviewFetch(key, fetcher, { enabled: true });
-    }
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    const key = { query: QUERY, variables: loop };
+    await typing('New');
+    await livePreviewFetch(key, fetcher, { enabled: true });
+    await typing('New');
+    await livePreviewFetch(key, fetcher, { enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

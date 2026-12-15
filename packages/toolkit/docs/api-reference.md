@@ -177,7 +177,7 @@ Unlike `getToolbarProps`, `getPreprEnvironmentSegments(token)` throws on failure
 ### Live preview and visual editing
 
 - **`normalizeQuery(query, result, { log, operationName })`** — applies the editor's unsaved changes to a GraphQL result. See [Live preview](./live-preview.md).
-- **`livePreviewFetch({ query, variables, scope }, fetcher, { enabled })`** (`@preprio/toolkit/nextjs`) — fetches once for an editor's unsaved changes and reuses that response until the next save, so typing does not fetch from Prepr again. Works across server instances: a response fetched before a save is never reused after it. `scope` holds whatever else the fetcher sends that changes the response (endpoint, locale, app-set headers). See [Next.js](./nextjs.md#live-preview).
+- **`livePreviewFetch({ query, variables }, fetcher, { enabled })`** (`@preprio/toolkit/nextjs`) — fetches once for an editor's unsaved changes and reuses that response until the next save, so typing does not fetch from Prepr again. Works across server instances: a response fetched before a save is never reused after it. See [Next.js](./nextjs.md#live-preview).
 - **`readLiveLogFromRequest(request)`** — the changes a live re-render request carries, or an empty list.
 - **`startHtmlLivePreview(options?)`** — browser side of live preview for server-rendered HTML.
 - **`annotateEditLinks(result, query?, operationName?)`** — adds list entry ids to edit links in data fetched outside the live preview helpers.

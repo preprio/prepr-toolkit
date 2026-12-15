@@ -169,14 +169,6 @@ export interface LivePreviewFetchKey {
   query: QueryInput;
   /** Its variables. */
   variables?: Record<string, unknown>;
-  /**
-   * Anything else the fetcher sends that changes the response: the GraphQL
-   * endpoint or environment, `Prepr-Locale`, segments the app sets itself.
-   * Must serialize with `JSON.stringify`; it only names the stored response
-   * and is never sent. The incoming Prepr headers (segment, A/B variant,
-   * visitor) are already part of the key.
-   */
-  scope?: unknown;
 }
 
 export interface LivePreviewFetchOptions {
@@ -222,7 +214,6 @@ function responseKey(
       revision,
       queryKey(key.query),
       key.variables ?? null,
-      key.scope ?? null,
       // Segment, A/B variant and visitor decide what Prepr returns.
       Object.entries(preprHeaders).sort(([a], [b]) => (a < b ? -1 : 1)),
     ]);
@@ -258,9 +249,8 @@ function responseKey(
  * Responses are kept in the memory of the server process, a few at a time
  * and for a few minutes; another instance or an expired response runs the
  * fetcher. Treat the returned value as read-only: renders share it. Keys
- * must tell responses apart: include every variable the fetcher uses, and
- * put whatever else it sends that changes the response (endpoint, locale,
- * app-set headers) in `scope`. Server-only.
+ * must tell responses apart, so include every variable the fetcher uses.
+ * Server-only.
  */
 export async function livePreviewFetch<T>(
   key: LivePreviewFetchKey,
