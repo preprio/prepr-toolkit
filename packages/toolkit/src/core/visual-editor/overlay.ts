@@ -32,6 +32,15 @@ const PROBE_POINTS: Array<[number, number]> = [
   [0.85, 0.8],
 ];
 
+/**
+ * Whether this browser can put the chrome in the top layer as a popover.
+ * Without it the chrome stays in the page's own stacking order, under modal
+ * dialogs, popovers and fullscreen elements.
+ */
+const supportsPopover = (): boolean =>
+  typeof HTMLElement !== 'undefined' &&
+  typeof HTMLElement.prototype.showPopover === 'function';
+
 interface Area {
   left: number;
   top: number;
@@ -321,6 +330,7 @@ export class VisualEditorOverlay {
   private frame: number | null = null;
   private scrollTimeout: ReturnType<typeof setTimeout> | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private dialogObserver: MutationObserver | null = null;
 
   constructor(options: VisualEditorOverlayOptions = {}) {
     this.onLabelClick = options.onLabelClick;
@@ -351,6 +361,40 @@ export class VisualEditorOverlay {
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.schedule());
     }
+
+    // A modal <dialog>, a popover or a fullscreen element is drawn in the
+    // browser's top layer, above every z-index on the page, so outlines of
+    // fields inside it would sit underneath it. As a manual popover the
+    // chrome joins the top layer too; `showModal()` closes only `auto`
+    // popovers, so opening a dialog leaves it open.
+    if (supportsPopover()) {
+      host.setAttribute('popover', 'manual');
+      this.showInTopLayer();
+      // The top layer stacks in opening order: whatever opens after the
+      // chrome covers it, so it is shown again on top each time.
+      document.addEventListener('toggle', this.handleToggle, { capture: true });
+      document.addEventListener('fullscreenchange', this.handleTopLayerChange);
+      if (typeof MutationObserver !== 'undefined') {
+        // `showModal()` fires no `toggle` event in every browser, but always
+        // sets `open`.
+        this.dialogObserver = new MutationObserver((records) => {
+          if (
+            records.some(
+              (r) =>
+                r.target instanceof HTMLDialogElement &&
+                r.target.hasAttribute('open'),
+            )
+          ) {
+            this.handleTopLayerChange();
+          }
+        });
+        this.dialogObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['open'],
+          subtree: true,
+        });
+      }
+    }
   }
 
   unmount(): void {
@@ -360,6 +404,12 @@ export class VisualEditorOverlay {
     this.scrollTimeout = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.dialogObserver?.disconnect();
+    this.dialogObserver = null;
+    document.removeEventListener('toggle', this.handleToggle, {
+      capture: true,
+    });
+    document.removeEventListener('fullscreenchange', this.handleTopLayerChange);
     this.host?.remove();
     this.host = null;
     this.hoverBox = null;
@@ -422,6 +472,31 @@ export class VisualEditorOverlay {
       this.render();
     });
   }
+
+  /** Shows the chrome as the topmost element of the top layer. */
+  private showInTopLayer(): void {
+    const host = this.host;
+    if (!host) return;
+    try {
+      if (host.matches(':popover-open')) host.hidePopover();
+      host.showPopover();
+    } catch {
+      // Not connected, or the browser refused: the chrome falls back to its
+      // z-index in the page's stacking order.
+    }
+  }
+
+  // Popover `toggle` events do not bubble, hence the capture listener.
+  private readonly handleToggle = (e: Event): void => {
+    if (e.target === this.host) return;
+    if ((e as ToggleEvent).newState !== 'open') return;
+    this.handleTopLayerChange();
+  };
+
+  private readonly handleTopLayerChange = (): void => {
+    this.showInTopLayer();
+    this.schedule();
+  };
 
   private createBox(shadow: ShadowRoot, kind: string): Box {
     const root = document.createElement('div');
