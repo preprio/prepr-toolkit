@@ -179,6 +179,130 @@ function walk(
   return changed ? next : value;
 }
 
+// --- Moved entries ----------------------------------------------------------
+
+/**
+ * Where a list entry sits, seen from each item above it: the response path
+ * from that item's object down to the entry's index (`['content', 2]`).
+ * Keyed by item `_id`, the id an edit link names its item by.
+ */
+export type EntryPositions = ReadonlyMap<string, readonly (string | number)[]>;
+
+const DIGITS = /^\d+$/;
+
+/**
+ * The link's field path with the index at the end of `position` set to `to`,
+ * or null when the path does not run through the entry at `position`.
+ *
+ * Every index on the way must be the one in `position`, and the last the
+ * entry's old index, so a link through any other entry stays as it is. Names
+ * are only checked for being names, not compared: under a GraphQL alias the
+ * response key differs from the API field name the link uses.
+ */
+function movedField(
+  field: string,
+  position: readonly (string | number)[],
+  to: number,
+): string | null {
+  const segments = field.split('.');
+  if (segments.length < position.length) return null;
+  for (let i = 0; i < position.length; i++) {
+    const step = String(position[i]);
+    const isIndex = DIGITS.test(step);
+    if (isIndex !== DIGITS.test(segments[i]!)) return null;
+    if (isIndex && segments[i] !== step) return null;
+  }
+  segments[position.length - 1] = String(to);
+  return segments.join('.');
+}
+
+/** Rewrites one hidden link for an entry now at index `to`, or returns ''. */
+function moveLink(
+  encoded: string,
+  positions: EntryPositions,
+  to: number,
+): string {
+  let payload: { href?: unknown; origin?: unknown } | undefined;
+  try {
+    payload = vercelStegaDecode(encoded) as typeof payload;
+  } catch {
+    return '';
+  }
+  if (typeof payload?.href !== 'string') return '';
+  let url: URL;
+  try {
+    url = new URL(payload.href);
+  } catch {
+    return '';
+  }
+  // Only a link naming a path from an item above the list can run through
+  // the entry; a linked item inside it names paths from itself.
+  const itemId = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+  const position = positions.get(itemId);
+  const field = url.searchParams.get('field');
+  if (!position || !field) return '';
+  const moved = movedField(field, position, to);
+  if (moved === null) return '';
+  url.searchParams.set('field', moved);
+  return encodeLink({ ...payload, href: url.toString() });
+}
+
+/** `value` with `rewrite` applied to every string, sharing what is unchanged. */
+function mapStrings(
+  value: unknown,
+  rewrite: (text: string) => string,
+): unknown {
+  if (typeof value === 'string') return rewrite(value);
+  if (Array.isArray(value)) {
+    const next = value.map((v) => mapStrings(v, rewrite));
+    return next.some((v, i) => v !== value[i]) ? next : value;
+  }
+  if (!isObject(value)) return value;
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    next[key] = mapStrings(child, rewrite);
+    if (next[key] !== child) changed = true;
+  }
+  return changed ? next : value;
+}
+
+/**
+ * Points the edit links inside a list entry that moved to index `to` at its
+ * new position. Links name a field by its path from an item
+ * (`content.2.heading`), so after an unsaved reorder every text in the entry,
+ * nested lists included, would otherwise still send the editor to the slot
+ * the entry was saved in: the editor scrolls there and focuses whatever sits
+ * in it now.
+ *
+ * `positions` gives the entry's old position as seen from each item above
+ * the list. Links of a linked item inside the entry name paths from that
+ * item and stay as they are. Returns `entry` itself when no link changed.
+ */
+export function moveEditLinks<T>(
+  entry: T,
+  positions: EntryPositions,
+  to: number,
+): T {
+  if (!positions.size) return entry;
+  let scope: string | undefined;
+  return mapStrings(entry, (text) => {
+    const { cleaned, encoded } = vercelStegaSplit(text);
+    if (!encoded) return text;
+    scope ??= [...positions]
+      .map(([id, position]) => `${id}=${position.join('.')}`)
+      .join('\n');
+    const key = `move\n${scope}\n${to}\n${encoded}`;
+    let moved = rewritten.get(key);
+    if (moved === undefined) {
+      moved = moveLink(encoded, positions, to);
+      if (rewritten.size >= MAX_REWRITTEN) rewritten.clear();
+      rewritten.set(key, moved);
+    }
+    return moved ? cleaned + moved : text;
+  }) as T;
+}
+
 /**
  * Adds the list entry each piece of text belongs to (a dynamic content
  * entry, a repeated component) to its hidden edit link, so the visual editor

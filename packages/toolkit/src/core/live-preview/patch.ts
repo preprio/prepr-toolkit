@@ -9,6 +9,7 @@ import {
 } from './field-name';
 import type { LivePath, SnapshotIndex } from './index-snapshot';
 import { fieldShapesIn, toFieldShape } from './field-shape';
+import { moveEditLinks, type EntryPositions } from './edit-links';
 import { resolveInternalLinks } from './internal-links';
 
 const INDEX_SEGMENT = /^\d+$/;
@@ -433,11 +434,15 @@ function buildText(
  * Rebuild one list in the editor's order, reusing existing entry objects.
  * Returns `current` when no editor id matches: ids that no longer line up
  * (right after a save) must not empty the list.
+ *
+ * `listPaths` is the path from each item above the list down to the list,
+ * so an entry that lands on another index can take its edit links along.
  */
 function syncList(
   current: unknown,
   entries: LiveListEntry[],
   build?: LiveEntryBuilder,
+  listPaths: EntryPositions = new Map(),
 ): unknown {
   // A list in a component added before save is null until its first entry.
   if (current === null || current === undefined) {
@@ -446,8 +451,10 @@ function syncList(
   }
   if (!Array.isArray(current)) return current;
   const byKey = new Map<string, unknown>();
+  const indexOf = new Map<unknown, number>();
   const templates = new Map<string, Record<string, unknown>>();
-  for (const c of current) {
+  for (const [i, c] of current.entries()) {
+    indexOf.set(c, i);
     // Also match an assets entry by its first asset's `_id`: the editor and
     // the page may be on different sides of an id change and must still meet.
     for (const key of listKeysOf(c)) byKey.set(key, c);
@@ -466,7 +473,12 @@ function syncList(
     const built =
       existing === undefined && entry.fields ? build?.(entry) : undefined;
     if (existing !== undefined) {
-      next.push(existing);
+      const from = indexOf.get(existing)!;
+      next.push(
+        from === next.length
+          ? existing
+          : moveEditLinks(existing, positionsAt(listPaths, from), next.length),
+      );
     } else if (built) {
       next.push(built);
     } else if (entry.__typename === 'Text') {
@@ -476,6 +488,32 @@ function syncList(
   const same =
     next.length === current.length && next.every((n, i) => n === current[i]);
   return same ? current : next;
+}
+
+/** `listPaths` extended down to the entry at `index`. */
+function positionsAt(listPaths: EntryPositions, index: number): EntryPositions {
+  const positions = new Map<string, (string | number)[]>();
+  for (const [id, path] of listPaths) positions.set(id, [...path, index]);
+  return positions;
+}
+
+/**
+ * The path from each item on the way to the list at `fullPath` down to that
+ * list, keyed by the item's `_id`.
+ */
+function listPathsTo(root: unknown, fullPath: LivePath): EntryPositions {
+  const paths = new Map<string, (string | number)[]>();
+  let node: unknown = root;
+  for (let depth = 0; depth < fullPath.length; depth++) {
+    if (isObject(node) && typeof node._id === 'string') {
+      paths.set(node._id, fullPath.slice(depth));
+    }
+    node =
+      node !== null && typeof node === 'object'
+        ? (node as Record<string | number, unknown>)[fullPath[depth]!]
+        : undefined;
+  }
+  return paths;
 }
 
 /** Apply a list change at `<owner>.<field>` on every occurrence of `itemId`. */
@@ -517,7 +555,7 @@ export function syncListAtPath(
         ? (node as Record<string | number, unknown>)[key]
         : undefined;
   }
-  const next = syncList(node, entries, build);
+  const next = syncList(node, entries, build, listPathsTo(root, fullPath));
   if (next === node) return root;
   const newRoot = cloneNode(root);
   let cursor = newRoot;

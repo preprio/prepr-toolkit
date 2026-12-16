@@ -1,5 +1,8 @@
+import { vercelStegaCombine, vercelStegaSplit } from '@vercel/stega';
 import { describe, expect, it } from 'vitest';
 
+import { decodeStega } from '../stega/clean';
+import { annotateEditLinks } from './edit-links';
 import { indexSnapshot } from './index-snapshot';
 import { patchSnapshot, syncListSnapshot } from './patch';
 
@@ -223,5 +226,190 @@ describe('syncListSnapshot with links to items and assets', () => {
       html: '<p>See this</p>',
       text: 'See this',
     });
+  });
+});
+
+describe('syncListSnapshot edit links of moved entries', () => {
+  const EDITOR = 'https://acme.prepr.io/content/edit';
+
+  function encoded(text: string, itemId: string, field?: string): string {
+    const query = field ? `?locale=en-US&field=${field}` : '?locale=en-US';
+    return vercelStegaCombine(
+      text,
+      { origin: 'prepr.io', href: `${EDITOR}/${itemId}${query}` },
+      false,
+    );
+  }
+
+  function field(value: unknown): string | null {
+    return new URL(decodeStega(value as string)!.href).searchParams.get(
+      'field',
+    );
+  }
+
+  interface Hero {
+    heading: string;
+    buttons: { text: string }[];
+    author: { name: string };
+  }
+
+  // As a page renders it in preview: Prepr's links, then the entry ids.
+  const page = () =>
+    annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        content: [
+          {
+            __typename: 'Hero',
+            _id: 'hero-1',
+            // A linked item names paths from itself, not from the page.
+            author: {
+              _id: 'person-1',
+              name: encoded('Ann', 'person-1', 'content.0.name'),
+            },
+            heading: encoded('Welcome', 'page-1', 'content.0.heading'),
+            buttons: [
+              {
+                _id: 'btn-1',
+                text: encoded('Go', 'page-1', 'content.0.buttons.0.text'),
+              },
+              {
+                _id: 'btn-2',
+                text: encoded('Stop', 'page-1', 'content.0.buttons.1.text'),
+              },
+            ],
+          },
+          {
+            __typename: 'Text',
+            _id: 'text-1',
+            body: encoded('<p>Hello</p>', 'page-1'),
+          },
+          {
+            __typename: 'Text',
+            _id: 'text-2',
+            body: encoded('<p>Bye</p>', 'page-1'),
+          },
+        ],
+      },
+    });
+
+  function reorder(ids: string[]) {
+    const data = page();
+    const result = syncListSnapshot(
+      data,
+      indexSnapshot(data),
+      'page-1',
+      'content',
+      ids.map((_id) => ({ _id })),
+    ) as typeof data;
+    return { data, content: result.Page.content };
+  }
+
+  it('points the links of an entry moved down at its new index', () => {
+    const { content } = reorder(['text-1', 'text-2', 'hero-1']);
+    const hero = content[2] as unknown as Hero;
+    expect(field(hero.heading)).toBe('content.2.heading');
+    expect(field(hero.buttons[0]!.text)).toBe('content.2.buttons.0.text');
+    expect(field(content[0]!.body)).toBe('content.0');
+    expect(field(content[1]!.body)).toBe('content.1');
+  });
+
+  it('points the links of an entry moved up at its new index', () => {
+    const { content } = reorder(['text-2', 'hero-1', 'text-1']);
+    expect(field(content[0]!.body)).toBe('content.0');
+    const hero = content[1] as unknown as Hero;
+    expect(field(hero.heading)).toBe('content.1.heading');
+    expect(field(content[2]!.body)).toBe('content.2');
+  });
+
+  it('keeps the entry id and the visible text of a moved entry', () => {
+    const { content } = reorder(['text-1', 'hero-1', 'text-2']);
+    const hero = content[1] as unknown as Hero;
+    const href = new URL(decodeStega(hero.heading)!.href);
+    expect(href.searchParams.get('entry')).toBe('hero-1');
+    expect(href.searchParams.get('locale')).toBe('en-US');
+    expect(vercelStegaSplit(hero.heading).cleaned).toBe('Welcome');
+  });
+
+  it('leaves the links of a nested item, which name paths from that item', () => {
+    const { content } = reorder(['text-1', 'hero-1', 'text-2']);
+    const hero = content[1] as unknown as Hero;
+    expect(field(hero.author.name)).toBe('content.0.name');
+  });
+
+  it('moves only the index of a reordered nested list', () => {
+    const data = page();
+    const result = syncListSnapshot(
+      data,
+      indexSnapshot(data),
+      'page-1',
+      'content.0.buttons',
+      [{ _id: 'btn-2' }, { _id: 'btn-1' }],
+    ) as typeof data;
+    const hero = result.Page.content[0] as unknown as Hero;
+    expect(field(hero.buttons[0]!.text)).toBe('content.0.buttons.0.text');
+    expect(field(hero.buttons[1]!.text)).toBe('content.0.buttons.1.text');
+    expect(vercelStegaSplit(hero.buttons[0]!.text).cleaned).toBe('Stop');
+  });
+
+  it('moves the links of an entry whose only text is in a nested list', () => {
+    const data = annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        content: [
+          {
+            _id: 'cta-1',
+            buttons: [
+              {
+                _id: 'btn-1',
+                text: encoded('Go', 'page-1', 'content.0.buttons.0.text'),
+              },
+            ],
+          },
+          { _id: 'text-1', body: encoded('<p>Hi</p>', 'page-1') },
+        ],
+      },
+    });
+    const result = syncListSnapshot(
+      data,
+      indexSnapshot(data),
+      'page-1',
+      'content',
+      [{ _id: 'text-1' }, { _id: 'cta-1' }],
+    ) as typeof data;
+    const cta = result.Page.content[1] as unknown as Hero;
+    expect(field(cta.buttons[0]!.text)).toBe('content.1.buttons.0.text');
+  });
+
+  it('moves links under an aliased list, which name the API field', () => {
+    const data = annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        sections: [
+          {
+            _id: 'hero-1',
+            heading: encoded('A', 'page-1', 'content.0.heading'),
+          },
+          {
+            _id: 'hero-2',
+            heading: encoded('B', 'page-1', 'content.1.heading'),
+          },
+        ],
+      },
+    });
+    const result = syncListSnapshot(
+      data,
+      indexSnapshot(data),
+      'page-1',
+      'sections',
+      [{ _id: 'hero-2' }, { _id: 'hero-1' }],
+    ) as typeof data;
+    expect(field(result.Page.sections[0]!.heading)).toBe('content.0.heading');
+    expect(field(result.Page.sections[1]!.heading)).toBe('content.1.heading');
+  });
+
+  it('keeps entries that stay in place as the same objects', () => {
+    const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
+    expect(content[0]).toBe(data.Page.content[0]);
   });
 });
