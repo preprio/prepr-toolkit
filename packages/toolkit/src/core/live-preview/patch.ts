@@ -431,6 +431,14 @@ function buildText(
 }
 
 /**
+ * The editor's index of an entry a list change placed, which differs from
+ * its index in the response when the list holds entries the page cannot
+ * render (a new entry of a type the query does not select). A later list
+ * change in the same log moves its links from there.
+ */
+const editorIndex = new WeakMap<object, number>();
+
+/**
  * Rebuild one list in the editor's order, reusing existing entry objects.
  * Returns `current` when no editor id matches: ids that no longer line up
  * (right after a save) must not empty the list.
@@ -468,17 +476,23 @@ function syncList(
   if (current.length && !entries.some((e) => byKey.has(e._id))) return current;
 
   const next: unknown[] = [];
-  for (const entry of entries) {
+  for (const [to, entry] of entries.entries()) {
     const existing = byKey.get(entry._id);
     const built =
       existing === undefined && entry.fields ? build?.(entry) : undefined;
     if (existing !== undefined) {
-      const from = indexOf.get(existing)!;
-      next.push(
-        from === next.length
+      // Edit links count entries the way the editor does, including ones
+      // this page cannot render, so the editor's index is the one to use.
+      const placed = isObject(existing) ? editorIndex.get(existing) : undefined;
+      const from = placed ?? indexOf.get(existing)!;
+      const moved =
+        from === to
           ? existing
-          : moveEditLinks(existing, positionsAt(listPaths, from), next.length),
-      );
+          : moveEditLinks(existing, positionsAt(listPaths, from), to);
+      if (typeof moved === 'object' && moved !== null) {
+        editorIndex.set(moved, to);
+      }
+      next.push(moved);
     } else if (built) {
       next.push(built);
     } else if (entry.__typename === 'Text') {

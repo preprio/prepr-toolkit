@@ -408,6 +408,36 @@ describe('syncListSnapshot edit links of moved entries', () => {
     expect(field(result.Page.sections[1]!.heading)).toBe('content.1.heading');
   });
 
+  it('counts entries the page cannot render, as the editor does', () => {
+    const data = page();
+    const content = (ids: string[], from: unknown) =>
+      (
+        syncListSnapshot(
+          from,
+          indexSnapshot(from),
+          'page-1',
+          'content',
+          ids.map((_id) => ({ _id })),
+        ) as typeof data
+      ).Page.content;
+    // A new entry of a type the query does not select is not rendered.
+    const first = content(['tmp:1', 'text-2', 'hero-1', 'text-1'], data);
+    expect(field(first[0]!.body)).toBe('content.1');
+    expect(field((first[1] as unknown as Hero).heading)).toBe(
+      'content.2.heading',
+    );
+    expect(field(first[2]!.body)).toBe('content.3');
+
+    // A later change in the same log moves the links on from there.
+    const then = { Page: { ...data.Page, content: first } };
+    const second = content(['tmp:1', 'text-1', 'text-2', 'hero-1'], then);
+    expect(field(second[0]!.body)).toBe('content.1');
+    expect(field(second[1]!.body)).toBe('content.2');
+    expect(field((second[2] as unknown as Hero).heading)).toBe(
+      'content.3.heading',
+    );
+  });
+
   it('keeps entries that stay in place as the same objects', () => {
     const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
     expect(content[0]).toBe(data.Page.content[0]);
