@@ -8,6 +8,12 @@ type; releases up to 1.0.1 were written by hand in
 1.0.0 are listed on the
 [GitHub releases page](https://github.com/preprio/prepr-toolkit/releases).
 
+## 1.0.3
+
+### Patch Changes
+
+- The visual editor's hover and selection outlines now show on fields inside a modal `<dialog>` (opened with `showModal()`), a popover or a fullscreen element. Those are drawn in the browser's top layer, above every z-index, and covered the outlines before. In browsers without the Popover API the outlines keep their previous stacking.
+
 ## 1.0.2
 
 ### Patch Changes
