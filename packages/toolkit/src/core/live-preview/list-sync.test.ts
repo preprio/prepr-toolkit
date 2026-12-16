@@ -479,6 +479,33 @@ describe('syncListSnapshot edit links of moved entries', () => {
     expect(field(hero.buttons[1]!.text)).toBe('content.1.buttons.1.text');
   });
 
+  it('leaves the links of a reference back to an item above the list', () => {
+    const data = annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        content: [
+          {
+            _id: 'hero-1',
+            heading: encoded('A', 'page-1', 'content.0.heading'),
+            // The page again, whose links name paths from that occurrence.
+            related: {
+              _id: 'page-1',
+              heading: encoded('B', 'page-1', 'sections.0.heading'),
+            },
+          },
+          { _id: 'text-1', body: encoded('<p>Hi</p>', 'page-1') },
+        ],
+      },
+    });
+    const content = sync(data, ['text-1', 'hero-1']).Page
+      .content as unknown as {
+      heading: string;
+      related: { heading: string };
+    }[];
+    expect(field(content[1]!.heading)).toBe('content.1.heading');
+    expect(field(content[1]!.related.heading)).toBe('sections.0.heading');
+  });
+
   it('keeps entries that stay in place as the same objects', () => {
     const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
     expect(content[0]).toBe(data.Page.content[0]);

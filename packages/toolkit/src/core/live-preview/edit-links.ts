@@ -245,25 +245,39 @@ function moveLink(encoded: string, listPaths: ListPaths, to: number): string {
   return encodeLink({ ...payload, href: url.toString() });
 }
 
-/** `value` with `rewrite` applied to every string, sharing what is unchanged. */
+/**
+ * `value` with `rewrite` applied to every string, sharing what is unchanged
+ * and allocating only along a changed path. Objects whose `_id` is in `stop`
+ * are left whole.
+ */
 function mapStrings(
   value: unknown,
   rewrite: (text: string) => string,
+  stop: ListPaths,
 ): unknown {
   if (typeof value === 'string') return rewrite(value);
   if (Array.isArray(value)) {
-    const next = value.map((v) => mapStrings(v, rewrite));
-    return next.some((v, i) => v !== value[i]) ? next : value;
+    let next: unknown[] | null = null;
+    for (let i = 0; i < value.length; i++) {
+      const out = mapStrings(value[i], rewrite, stop);
+      if (out !== value[i]) (next ??= value.slice())[i] = out;
+    }
+    return next ?? value;
   }
   if (!isObject(value)) return value;
-  let changed = false;
-  const next: Record<string, unknown> = {};
-  for (const [key, child] of Object.entries(value)) {
-    next[key] = mapStrings(child, rewrite);
-    if (next[key] !== child) changed = true;
+  if (typeof value._id === 'string' && stop.has(value._id)) return value;
+  let next: Record<string, unknown> | null = null;
+  for (const key of Object.keys(value)) {
+    const out = mapStrings(value[key], rewrite, stop);
+    if (out !== value[key]) (next ??= { ...value })[key] = out;
   }
-  return changed ? next : value;
+  return next ?? value;
 }
+
+// Each text's result per list and index, so replaying an unchanged list
+// change looks every text up rather than scanning it for a hidden link.
+const movedTexts = new Map<string, Map<string, string>>();
+let movedTextCount = 0;
 
 /**
  * Points the edit links inside the list entry at index `to` at that index.
@@ -274,9 +288,11 @@ function mapStrings(
  *
  * `to` is the entry's index in the editor's order, and `listPaths` the path
  * to the list from each item above it. The index is read from each link
- * rather than tracked, so an entry already in place costs only a lookup.
+ * rather than tracked, so it holds however the entry was copied or rebuilt.
  * Links of a linked item inside the entry name paths from that item and stay
- * as they are. Returns `entry` itself when no link changed.
+ * as they are, and so does another occurrence of an item above the list (a
+ * reference back to the page), whose links name paths from that occurrence.
+ * Returns `entry` itself when no link changed.
  */
 export function moveEditLinks<T>(
   entry: T,
@@ -284,22 +300,35 @@ export function moveEditLinks<T>(
   to: number,
 ): T {
   if (!listPaths.size) return entry;
-  let scope: string | undefined;
-  return mapStrings(entry, (text) => {
-    const { cleaned, encoded } = vercelStegaSplit(text);
-    if (!encoded) return text;
-    scope ??= [...listPaths]
-      .map(([id, path]) => `${id}=${path.join('.')}`)
-      .join('\n');
-    const key = `move\n${scope}\n${to}\n${encoded}`;
-    let moved = rewritten.get(key);
-    if (moved === undefined) {
-      moved = moveLink(encoded, listPaths, to);
-      if (rewritten.size >= MAX_REWRITTEN) rewritten.clear();
-      rewritten.set(key, moved);
-    }
-    return moved ? cleaned + moved : text;
-  }) as T;
+  const scope = `${[...listPaths]
+    .map(([id, path]) => `${id}=${path.join('.')}`)
+    .join('\n')}\n${to}`;
+  let texts = movedTexts.get(scope);
+  if (!texts) movedTexts.set(scope, (texts = new Map()));
+  const known = texts;
+  return mapStrings(
+    entry,
+    (text) => {
+      let out = known.get(text);
+      if (out !== undefined) return out;
+      out = text;
+      const { cleaned, encoded } = vercelStegaSplit(text);
+      if (encoded) {
+        const moved = moveLink(encoded, listPaths, to);
+        if (moved) out = cleaned + moved;
+      }
+      if (movedTextCount >= MAX_REWRITTEN) {
+        movedTexts.clear();
+        movedTexts.set(scope, known);
+        known.clear();
+        movedTextCount = 0;
+      }
+      known.set(text, out);
+      movedTextCount++;
+      return out;
+    },
+    listPaths,
+  ) as T;
 }
 
 /**
