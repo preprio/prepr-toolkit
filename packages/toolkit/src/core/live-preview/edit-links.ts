@@ -182,46 +182,44 @@ function walk(
 // --- Moved entries ----------------------------------------------------------
 
 /**
- * Where a list entry sits, seen from each item above it: the response path
- * from that item's object down to the entry's index (`['content', 2]`).
- * Keyed by item `_id`, the id an edit link names its item by.
+ * Where a list sits, seen from each item above it: the response path from
+ * that item's object down to the list (`['content']`). Keyed by item `_id`,
+ * the id an edit link names its item by.
  */
-export type EntryPositions = ReadonlyMap<string, readonly (string | number)[]>;
+export type ListPaths = ReadonlyMap<string, readonly (string | number)[]>;
 
 const DIGITS = /^\d+$/;
 
 /**
- * The link's field path with the index at the end of `position` set to `to`,
- * or null when the path does not run through the entry at `position`.
+ * The link's field path with the index of an entry of the list at `listPath`
+ * set to `to`, or null when the path does not run through that list.
  *
- * Every index on the way must be the one in `position`, and the last the
- * entry's old index, so a link through any other entry stays as it is. Names
- * are only checked for being names, not compared: under a GraphQL alias the
- * response key differs from the API field name the link uses.
+ * The path must have the list's shape, names and indices in the same places,
+ * followed by an entry index. Names are not compared, as under a GraphQL
+ * alias the response key differs from the API field name the link uses; nor
+ * are the indices, which follow the editor's count and can differ from the
+ * response's when the editor holds entries the page does not render.
  */
 function movedField(
   field: string,
-  position: readonly (string | number)[],
+  listPath: readonly (string | number)[],
   to: number,
 ): string | null {
   const segments = field.split('.');
-  if (segments.length < position.length) return null;
-  for (let i = 0; i < position.length; i++) {
-    const step = String(position[i]);
-    const isIndex = DIGITS.test(step);
-    if (isIndex !== DIGITS.test(segments[i]!)) return null;
-    if (isIndex && segments[i] !== step) return null;
+  if (segments.length <= listPath.length) return null;
+  for (let i = 0; i < listPath.length; i++) {
+    if (DIGITS.test(String(listPath[i])) !== DIGITS.test(segments[i]!)) {
+      return null;
+    }
   }
-  segments[position.length - 1] = String(to);
+  const at = listPath.length;
+  if (!DIGITS.test(segments[at]!) || segments[at] === String(to)) return null;
+  segments[at] = String(to);
   return segments.join('.');
 }
 
-/** Rewrites one hidden link for an entry now at index `to`, or returns ''. */
-function moveLink(
-  encoded: string,
-  positions: EntryPositions,
-  to: number,
-): string {
+/** Rewrites one hidden link for an entry at index `to`, or returns ''. */
+function moveLink(encoded: string, listPaths: ListPaths, to: number): string {
   let payload: { href?: unknown; origin?: unknown } | undefined;
   try {
     payload = vercelStegaDecode(encoded) as typeof payload;
@@ -238,10 +236,10 @@ function moveLink(
   // Only a link naming a path from an item above the list can run through
   // the entry; a linked item inside it names paths from itself.
   const itemId = decodeURIComponent(url.pathname.split('/').pop() ?? '');
-  const position = positions.get(itemId);
+  const listPath = listPaths.get(itemId);
   const field = url.searchParams.get('field');
-  if (!position || !field) return '';
-  const moved = movedField(field, position, to);
+  if (!listPath || !field) return '';
+  const moved = movedField(field, listPath, to);
   if (moved === null) return '';
   url.searchParams.set('field', moved);
   return encodeLink({ ...payload, href: url.toString() });
@@ -268,34 +266,35 @@ function mapStrings(
 }
 
 /**
- * Points the edit links inside a list entry that moved to index `to` at its
- * new position. Links name a field by its path from an item
- * (`content.2.heading`), so after an unsaved reorder every text in the entry,
- * nested lists included, would otherwise still send the editor to the slot
- * the entry was saved in: the editor scrolls there and focuses whatever sits
- * in it now.
+ * Points the edit links inside the list entry at index `to` at that index.
+ * Links name a field by its path from an item (`content.2.heading`), so
+ * after an unsaved reorder every text in a moved entry, nested lists
+ * included, would otherwise still send the editor to the slot the entry was
+ * saved in: the editor scrolls there and focuses whatever sits in it now.
  *
- * `positions` gives the entry's old position as seen from each item above
- * the list. Links of a linked item inside the entry name paths from that
- * item and stay as they are. Returns `entry` itself when no link changed.
+ * `to` is the entry's index in the editor's order, and `listPaths` the path
+ * to the list from each item above it. The index is read from each link
+ * rather than tracked, so an entry already in place costs only a lookup.
+ * Links of a linked item inside the entry name paths from that item and stay
+ * as they are. Returns `entry` itself when no link changed.
  */
 export function moveEditLinks<T>(
   entry: T,
-  positions: EntryPositions,
+  listPaths: ListPaths,
   to: number,
 ): T {
-  if (!positions.size) return entry;
+  if (!listPaths.size) return entry;
   let scope: string | undefined;
   return mapStrings(entry, (text) => {
     const { cleaned, encoded } = vercelStegaSplit(text);
     if (!encoded) return text;
-    scope ??= [...positions]
-      .map(([id, position]) => `${id}=${position.join('.')}`)
+    scope ??= [...listPaths]
+      .map(([id, path]) => `${id}=${path.join('.')}`)
       .join('\n');
     const key = `move\n${scope}\n${to}\n${encoded}`;
     let moved = rewritten.get(key);
     if (moved === undefined) {
-      moved = moveLink(encoded, positions, to);
+      moved = moveLink(encoded, listPaths, to);
       if (rewritten.size >= MAX_REWRITTEN) rewritten.clear();
       rewritten.set(key, moved);
     }

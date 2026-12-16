@@ -9,7 +9,7 @@ import {
 } from './field-name';
 import type { LivePath, SnapshotIndex } from './index-snapshot';
 import { fieldShapesIn, toFieldShape } from './field-shape';
-import { moveEditLinks, type EntryPositions } from './edit-links';
+import { moveEditLinks, type ListPaths } from './edit-links';
 import { resolveInternalLinks } from './internal-links';
 
 const INDEX_SEGMENT = /^\d+$/;
@@ -431,14 +431,6 @@ function buildText(
 }
 
 /**
- * The editor's index of an entry a list change placed, which differs from
- * its index in the response when the list holds entries the page cannot
- * render (a new entry of a type the query does not select). A later list
- * change in the same log moves its links from there.
- */
-const editorIndex = new WeakMap<object, number>();
-
-/**
  * Rebuild one list in the editor's order, reusing existing entry objects.
  * Returns `current` when no editor id matches: ids that no longer line up
  * (right after a save) must not empty the list.
@@ -450,7 +442,7 @@ function syncList(
   current: unknown,
   entries: LiveListEntry[],
   build?: LiveEntryBuilder,
-  listPaths: EntryPositions = new Map(),
+  listPaths: ListPaths = new Map(),
 ): unknown {
   // A list in a component added before save is null until its first entry.
   if (current === null || current === undefined) {
@@ -459,10 +451,8 @@ function syncList(
   }
   if (!Array.isArray(current)) return current;
   const byKey = new Map<string, unknown>();
-  const indexOf = new Map<unknown, number>();
   const templates = new Map<string, Record<string, unknown>>();
-  for (const [i, c] of current.entries()) {
-    indexOf.set(c, i);
+  for (const c of current) {
     // Also match an assets entry by its first asset's `_id`: the editor and
     // the page may be on different sides of an id change and must still meet.
     for (const key of listKeysOf(c)) byKey.set(key, c);
@@ -482,17 +472,8 @@ function syncList(
       existing === undefined && entry.fields ? build?.(entry) : undefined;
     if (existing !== undefined) {
       // Edit links count entries the way the editor does, including ones
-      // this page cannot render, so the editor's index is the one to use.
-      const placed = isObject(existing) ? editorIndex.get(existing) : undefined;
-      const from = placed ?? indexOf.get(existing)!;
-      const moved =
-        from === to
-          ? existing
-          : moveEditLinks(existing, positionsAt(listPaths, from), to);
-      if (typeof moved === 'object' && moved !== null) {
-        editorIndex.set(moved, to);
-      }
-      next.push(moved);
+      // this page cannot render, so they take the editor's index.
+      next.push(moveEditLinks(existing, listPaths, to));
     } else if (built) {
       next.push(built);
     } else if (entry.__typename === 'Text') {
@@ -504,18 +485,11 @@ function syncList(
   return same ? current : next;
 }
 
-/** `listPaths` extended down to the entry at `index`. */
-function positionsAt(listPaths: EntryPositions, index: number): EntryPositions {
-  const positions = new Map<string, (string | number)[]>();
-  for (const [id, path] of listPaths) positions.set(id, [...path, index]);
-  return positions;
-}
-
 /**
  * The path from each item on the way to the list at `fullPath` down to that
  * list, keyed by the item's `_id`.
  */
-function listPathsTo(root: unknown, fullPath: LivePath): EntryPositions {
+function listPathsTo(root: unknown, fullPath: LivePath): ListPaths {
   const paths = new Map<string, (string | number)[]>();
   let node: unknown = root;
   for (let depth = 0; depth < fullPath.length; depth++) {

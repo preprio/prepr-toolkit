@@ -438,6 +438,47 @@ describe('syncListSnapshot edit links of moved entries', () => {
     );
   });
 
+  function sync(from: unknown, ids: string[], list = 'content') {
+    return syncListSnapshot(
+      from,
+      indexSnapshot(from),
+      'page-1',
+      list,
+      ids.map((_id) => ({ _id })),
+    ) as ReturnType<typeof page>;
+  }
+
+  it('moves links from the index they carry, whatever happened to the entry since', () => {
+    const hidden = sync(page(), ['tmp:1', 'hero-1', 'text-1', 'text-2']);
+    // A field edit clones the entry, and the live store may hold a
+    // serialized copy: nothing but the links themselves survives.
+    const edited = JSON.parse(
+      JSON.stringify(
+        patchSnapshot(hidden, indexSnapshot(hidden), 'hero-1', 'heading', 'Hi'),
+      ),
+    );
+    const content = sync(edited, ['hero-1', 'tmp:1', 'text-1', 'text-2']).Page
+      .content;
+    const hero = content[0] as unknown as Hero;
+    expect(field(hero.heading)).toBe('content.0.heading');
+    expect(field(hero.buttons[0]!.text)).toBe('content.0.buttons.0.text');
+  });
+
+  it('moves a nested list under an entry the editor counts at another index', () => {
+    const hidden = sync(page(), ['tmp:1', 'hero-1', 'text-1', 'text-2']);
+    // The hero renders at 0 but sits at 1 in the editor and in its links.
+    const nested = syncListSnapshot(
+      hidden,
+      indexSnapshot(hidden),
+      'hero-1',
+      'buttons',
+      [{ _id: 'btn-2' }, { _id: 'btn-1' }],
+    ) as ReturnType<typeof page>;
+    const hero = nested.Page.content[0] as unknown as Hero;
+    expect(field(hero.buttons[0]!.text)).toBe('content.1.buttons.0.text');
+    expect(field(hero.buttons[1]!.text)).toBe('content.1.buttons.1.text');
+  });
+
   it('keeps entries that stay in place as the same objects', () => {
     const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
     expect(content[0]).toBe(data.Page.content[0]);
