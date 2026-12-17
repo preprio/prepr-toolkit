@@ -8,6 +8,13 @@ type; releases up to 1.0.1 were written by hand in
 1.0.0 are listed on the
 [GitHub releases page](https://github.com/preprio/prepr-toolkit/releases).
 
+## 1.0.4
+
+### Patch Changes
+
+- Visual editing: a bare `data-prepr-edit-target` written in React (rendered as `data-prepr-edit-target="true"`) no longer becomes the field path. Clicks on such elements sent `field: "true"` to the editor and the hover label read "True"; `true` and `false` values are now treated as no field hint.
+- Clicking text in an entry that was reordered in a stack (dynamic content or another list) before saving now focuses that entry in the Prepr editor. The page's edit links still pointed at the position the entry was saved in, so the editor scrolled to that slot and focused whatever entry sat there now.
+
 ## 1.0.3
 
 ### Patch Changes
