@@ -215,26 +215,7 @@ function movedField(
     all.length > 1 &&
     all.length % 2 === 1 &&
     all.every((segment, i) => i % 2 === 0 || segment === 'items');
-  // A compact path through fields named `items` can look like Prepr's form,
-  // so it is read compact when Prepr's reading does not fit the list.
-  return (
-    (prepr &&
-      moveIndex(
-        all.filter((_, i) => i % 2 === 0),
-        listPath,
-        to,
-        '.items.',
-      )) ||
-    moveIndex(all, listPath, to, '.')
-  );
-}
-
-function moveIndex(
-  segments: string[],
-  listPath: readonly (string | number)[],
-  to: number,
-  separator: string,
-): string | null {
+  const segments = prepr ? all.filter((_, i) => i % 2 === 0) : all;
   if (segments.length <= listPath.length) return null;
   for (let i = 0; i < listPath.length; i++) {
     if (DIGITS.test(String(listPath[i])) !== DIGITS.test(segments[i]!)) {
@@ -246,9 +227,8 @@ function moveIndex(
   if (!DIGITS.test(index)) return null;
   const next = String(to).padStart(index.length, '0');
   if (next === index) return null;
-  const moved = [...segments];
-  moved[at] = next;
-  return moved.join(separator);
+  segments[at] = next;
+  return segments.join(prepr ? '.items.' : '.');
 }
 
 /** Rewrites one hidden link for an entry at index `to`, or returns ''. */
