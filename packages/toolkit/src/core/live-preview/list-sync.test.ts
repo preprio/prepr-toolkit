@@ -565,6 +565,52 @@ describe('syncListSnapshot edit links of moved entries', () => {
     expect(field(content[1]!.heading)).toBe('items.items.001.items.heading');
   });
 
+  it('moves links through a component, in both forms', () => {
+    const data = annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        sections: [
+          {
+            _id: 'sbs-1',
+            content: {
+              buttons: [
+                {
+                  _id: 'btn-1',
+                  text: encoded(
+                    'Go',
+                    'page-1',
+                    'sections.items.000.items.content.items.buttons.items.000.items.text',
+                  ),
+                },
+                {
+                  _id: 'btn-2',
+                  // A component named `items`, written compact.
+                  text: encoded(
+                    'Stop',
+                    'page-1',
+                    'sections.0.items.buttons.1.text',
+                  ),
+                },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    const moved = syncListSnapshot(
+      data,
+      indexSnapshot(data),
+      'sbs-1',
+      'content.buttons',
+      [{ _id: 'btn-2' }, { _id: 'btn-1' }],
+    ) as typeof data;
+    const buttons = moved.Page.sections[0]!.content.buttons;
+    expect(field(buttons[0]!.text)).toBe('sections.0.items.buttons.0.text');
+    expect(field(buttons[1]!.text)).toBe(
+      'sections.items.000.items.content.items.buttons.items.001.items.text',
+    );
+  });
+
   it('keeps entries that stay in place as the same objects', () => {
     const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
     expect(content[0]).toBe(data.Page.content[0]);

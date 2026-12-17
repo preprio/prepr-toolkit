@@ -194,9 +194,10 @@ const DIGITS = /^\d+$/;
  * The link's field path with the index of an entry of the list at `listPath`
  * set to `to`, or null when the path does not run through that list.
  *
- * Prepr writes a list's entries under an `items` segment, with padded
- * indices (`content.items.002.items.heading`); the toolkit's own entry links
- * are compact (`content.2`). Both are read, and the padding is kept.
+ * Prepr joins the segments of a path with an `items` level and pads indices
+ * (`content.items.002.items.heading`); the toolkit's own entry links are
+ * compact (`content.2`). A path whose every other segment is `items` is read
+ * as Prepr's form, the rest as compact, and the form and padding are kept.
  *
  * The path must have the list's shape, names and indices in the same places,
  * followed by an entry index. Names are not compared, as under a GraphQL
@@ -209,41 +210,25 @@ function movedField(
   listPath: readonly (string | number)[],
   to: number,
 ): string | null {
-  const segments = field.split('.');
-  let at = 0;
-  const isIndex = (segment: string | undefined) =>
-    segment !== undefined && DIGITS.test(segment);
-  // Prepr's `items` levels sit right before an index and right after one
-  // when a field follows. Anywhere else `items` is a field's own name, which
-  // is also how an aliased field named `items` reads.
-  const skipBeforeIndex = () => {
-    if (segments[at] === 'items' && isIndex(segments[at + 1])) at++;
-  };
-  for (const step of listPath) {
-    if (DIGITS.test(String(step))) {
-      skipBeforeIndex();
-      if (!isIndex(segments[at])) return null;
-      at++;
-      const following = segments[at + 1];
-      if (
-        segments[at] === 'items' &&
-        following !== undefined &&
-        !isIndex(following)
-      ) {
-        at++;
-      }
-    } else {
-      if (segments[at] === undefined || isIndex(segments[at])) return null;
-      at++;
+  const all = field.split('.');
+  const prepr =
+    all.length > 1 &&
+    all.length % 2 === 1 &&
+    all.every((segment, i) => i % 2 === 0 || segment === 'items');
+  const segments = prepr ? all.filter((_, i) => i % 2 === 0) : all;
+  if (segments.length <= listPath.length) return null;
+  for (let i = 0; i < listPath.length; i++) {
+    if (DIGITS.test(String(listPath[i])) !== DIGITS.test(segments[i]!)) {
+      return null;
     }
   }
-  skipBeforeIndex();
-  const index = segments[at];
-  if (!isIndex(index)) return null;
-  const next = String(to).padStart(index!.length, '0');
+  const at = listPath.length;
+  const index = segments[at]!;
+  if (!DIGITS.test(index)) return null;
+  const next = String(to).padStart(index.length, '0');
   if (next === index) return null;
   segments[at] = next;
-  return segments.join('.');
+  return segments.join(prepr ? '.items.' : '.');
 }
 
 /** Rewrites one hidden link for an entry at index `to`, or returns ''. */
