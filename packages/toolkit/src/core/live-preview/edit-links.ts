@@ -194,6 +194,10 @@ const DIGITS = /^\d+$/;
  * The link's field path with the index of an entry of the list at `listPath`
  * set to `to`, or null when the path does not run through that list.
  *
+ * Prepr writes a list's entries under an `items` segment, with padded
+ * indices (`content.items.002.items.heading`); the toolkit's own entry links
+ * are compact (`content.2`). Both are read, and the padding is kept.
+ *
  * The path must have the list's shape, names and indices in the same places,
  * followed by an entry index. Names are not compared, as under a GraphQL
  * alias the response key differs from the API field name the link uses; nor
@@ -206,15 +210,24 @@ function movedField(
   to: number,
 ): string | null {
   const segments = field.split('.');
-  if (segments.length <= listPath.length) return null;
-  for (let i = 0; i < listPath.length; i++) {
-    if (DIGITS.test(String(listPath[i])) !== DIGITS.test(segments[i]!)) {
-      return null;
-    }
+  let at = 0;
+  const skipItems = () => {
+    while (segments[at] === 'items') at++;
+  };
+  for (const step of listPath) {
+    const isIndex = DIGITS.test(String(step));
+    // The response has no `items` level, unless a field is named so.
+    if (step !== 'items') skipItems();
+    if (at >= segments.length) return null;
+    if (isIndex !== DIGITS.test(segments[at]!)) return null;
+    at++;
   }
-  const at = listPath.length;
-  if (!DIGITS.test(segments[at]!) || segments[at] === String(to)) return null;
-  segments[at] = String(to);
+  skipItems();
+  const index = segments[at];
+  if (index === undefined || !DIGITS.test(index)) return null;
+  const next = String(to).padStart(index.length, '0');
+  if (next === index) return null;
+  segments[at] = next;
   return segments.join('.');
 }
 
@@ -274,11 +287,6 @@ function mapStrings(
   return next ?? value;
 }
 
-// Each text's result per list and index, so replaying an unchanged list
-// change looks every text up rather than scanning it for a hidden link.
-const movedTexts = new Map<string, Map<string, string>>();
-let movedTextCount = 0;
-
 /**
  * Points the edit links inside the list entry at index `to` at that index.
  * Links name a field by its path from an item (`content.2.heading`), so
@@ -289,6 +297,8 @@ let movedTextCount = 0;
  * `to` is the entry's index in the editor's order, and `listPaths` the path
  * to the list from each item above it. The index is read from each link
  * rather than tracked, so it holds however the entry was copied or rebuilt.
+ * Costs one pass over the entry's text, like `annotateEditLinks`; decoding
+ * and encoding a link happen once per link.
  * Links of a linked item inside the entry name paths from that item and stay
  * as they are, and so does another occurrence of an item above the list (a
  * reference back to the page), whose links name paths from that occurrence.
@@ -300,32 +310,23 @@ export function moveEditLinks<T>(
   to: number,
 ): T {
   if (!listPaths.size) return entry;
-  const scope = `${[...listPaths]
-    .map(([id, path]) => `${id}=${path.join('.')}`)
-    .join('\n')}\n${to}`;
-  let texts = movedTexts.get(scope);
-  if (!texts) movedTexts.set(scope, (texts = new Map()));
-  const known = texts;
+  let scope: string | undefined;
   return mapStrings(
     entry,
     (text) => {
-      let out = known.get(text);
-      if (out !== undefined) return out;
-      out = text;
       const { cleaned, encoded } = vercelStegaSplit(text);
-      if (encoded) {
-        const moved = moveLink(encoded, listPaths, to);
-        if (moved) out = cleaned + moved;
+      if (!encoded) return text;
+      scope ??= [...listPaths]
+        .map(([id, path]) => `${id}=${path.join('.')}`)
+        .join('\n');
+      const key = `move\n${scope}\n${to}\n${encoded}`;
+      let moved = rewritten.get(key);
+      if (moved === undefined) {
+        moved = moveLink(encoded, listPaths, to);
+        if (rewritten.size >= MAX_REWRITTEN) rewritten.clear();
+        rewritten.set(key, moved);
       }
-      if (movedTextCount >= MAX_REWRITTEN) {
-        movedTexts.clear();
-        movedTexts.set(scope, known);
-        known.clear();
-        movedTextCount = 0;
-      }
-      known.set(text, out);
-      movedTextCount++;
-      return out;
+      return moved ? cleaned + moved : text;
     },
     listPaths,
   ) as T;

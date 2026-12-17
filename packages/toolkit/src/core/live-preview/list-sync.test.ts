@@ -506,6 +506,42 @@ describe('syncListSnapshot edit links of moved entries', () => {
     expect(field(content[1]!.related.heading)).toBe('sections.0.heading');
   });
 
+  it('moves links in the form Prepr writes them, keeping the padding', () => {
+    const data = annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        sections: [
+          {
+            _id: 'sbs-1',
+            heading: encoded('A', 'page-1', 'sections.items.000.items.heading'),
+            buttons: [
+              {
+                _id: 'btn-1',
+                text: encoded(
+                  'Go',
+                  'page-1',
+                  'sections.items.000.items.buttons.items.000.items.text',
+                ),
+              },
+            ],
+          },
+          {
+            _id: 'sbs-2',
+            heading: encoded('B', 'page-1', 'sections.items.001.items.heading'),
+          },
+        ],
+      },
+    });
+    const content = (
+      sync(data, ['sbs-2', 'sbs-1'], 'sections') as unknown as typeof data
+    ).Page.sections as unknown as Hero[];
+    expect(field(content[0]!.heading)).toBe('sections.items.000.items.heading');
+    expect(field(content[1]!.heading)).toBe('sections.items.001.items.heading');
+    expect(field(content[1]!.buttons[0]!.text)).toBe(
+      'sections.items.001.items.buttons.items.000.items.text',
+    );
+  });
+
   it('keeps entries that stay in place as the same objects', () => {
     const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
     expect(content[0]).toBe(data.Page.content[0]);
