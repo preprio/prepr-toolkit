@@ -542,6 +542,29 @@ describe('syncListSnapshot edit links of moved entries', () => {
     );
   });
 
+  it('moves links of a list aliased over an API field named items', () => {
+    const data = annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        sections: [
+          {
+            _id: 'a',
+            heading: encoded('A', 'page-1', 'items.items.000.items.heading'),
+          },
+          {
+            _id: 'b',
+            heading: encoded('B', 'page-1', 'items.items.001.items.heading'),
+          },
+        ],
+      },
+    });
+    const content = (
+      sync(data, ['b', 'a'], 'sections') as unknown as typeof data
+    ).Page.sections;
+    expect(field(content[0]!.heading)).toBe('items.items.000.items.heading');
+    expect(field(content[1]!.heading)).toBe('items.items.001.items.heading');
+  });
+
   it('keeps entries that stay in place as the same objects', () => {
     const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
     expect(content[0]).toBe(data.Page.content[0]);

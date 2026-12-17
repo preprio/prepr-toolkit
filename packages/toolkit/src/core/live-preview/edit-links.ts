@@ -211,21 +211,36 @@ function movedField(
 ): string | null {
   const segments = field.split('.');
   let at = 0;
-  const skipItems = () => {
-    while (segments[at] === 'items') at++;
+  const isIndex = (segment: string | undefined) =>
+    segment !== undefined && DIGITS.test(segment);
+  // Prepr's `items` levels sit right before an index and right after one
+  // when a field follows. Anywhere else `items` is a field's own name, which
+  // is also how an aliased field named `items` reads.
+  const skipBeforeIndex = () => {
+    if (segments[at] === 'items' && isIndex(segments[at + 1])) at++;
   };
   for (const step of listPath) {
-    const isIndex = DIGITS.test(String(step));
-    // The response has no `items` level, unless a field is named so.
-    if (step !== 'items') skipItems();
-    if (at >= segments.length) return null;
-    if (isIndex !== DIGITS.test(segments[at]!)) return null;
-    at++;
+    if (DIGITS.test(String(step))) {
+      skipBeforeIndex();
+      if (!isIndex(segments[at])) return null;
+      at++;
+      const following = segments[at + 1];
+      if (
+        segments[at] === 'items' &&
+        following !== undefined &&
+        !isIndex(following)
+      ) {
+        at++;
+      }
+    } else {
+      if (segments[at] === undefined || isIndex(segments[at])) return null;
+      at++;
+    }
   }
-  skipItems();
+  skipBeforeIndex();
   const index = segments[at];
-  if (index === undefined || !DIGITS.test(index)) return null;
-  const next = String(to).padStart(index.length, '0');
+  if (!isIndex(index)) return null;
+  const next = String(to).padStart(index!.length, '0');
   if (next === index) return null;
   segments[at] = next;
   return segments.join('.');
