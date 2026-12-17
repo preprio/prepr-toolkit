@@ -160,7 +160,9 @@ function setOrRemove(
  * `data-prepr-edit-target` attribute (`data-prepr-edit-target="content"`) is
  * used as the field path. Some field types — rich text inside a dynamic
  * content field — are encoded without one, and only the site knows which
- * field it rendered them from.
+ * field it rendered them from. An empty value, `true` or `false` (any case)
+ * is not a field path and is ignored: React renders a bare
+ * `<div data-prepr-edit-target>` as `data-prepr-edit-target="true"`.
  */
 export function tagEncodedElement(
   element: Element,
@@ -173,8 +175,7 @@ export function tagEncodedElement(
 
   const { id, field, locale, entry } = parseEditHref(decoded.href);
   setOrRemove(element, ATTR_ID, id);
-  const fieldHint =
-    element.getAttribute('data-prepr-edit-target')?.trim() || undefined;
+  const fieldHint = editTargetFieldHint(element);
   setOrRemove(element, ATTR_FIELD, field ?? fieldHint);
   setOrRemove(element, ATTR_LOCALE, locale);
 
@@ -188,6 +189,19 @@ export function tagEncodedElement(
   }
   return true;
 }
+
+/**
+ * The field path a site wrote on `data-prepr-edit-target`, if any. JSX
+ * frameworks serialize a bare boolean attribute as the string `true`, so
+ * `true` and `false` mean "opted in" rather than naming a field.
+ */
+function editTargetFieldHint(element: Element): string | undefined {
+  const value = element.getAttribute('data-prepr-edit-target')?.trim();
+  if (!value || BOOLEAN_ATTR_VALUE.test(value)) return undefined;
+  return value;
+}
+
+const BOOLEAN_ATTR_VALUE = /^(?:true|false)$/i;
 
 /**
  * Tagged by the site (`previewAttrs`) rather than from an edit link: only
