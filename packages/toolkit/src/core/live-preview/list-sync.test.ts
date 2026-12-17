@@ -611,6 +611,32 @@ describe('syncListSnapshot edit links of moved entries', () => {
     );
   });
 
+  it('reads a compact path through fields named items as compact', () => {
+    const data = annotateEditLinks({
+      Page: {
+        _id: 'page-1',
+        hero: {
+          // Aliased over an API field named `items`.
+          cards: [
+            {
+              _id: 'c1',
+              title: encoded('A', 'page-1', 'hero.items.0.items.title'),
+            },
+            {
+              _id: 'c2',
+              title: encoded('B', 'page-1', 'hero.items.1.items.title'),
+            },
+          ],
+        },
+      },
+    });
+    const moved = (
+      sync(data, ['c2', 'c1'], 'hero.cards') as unknown as typeof data
+    ).Page.hero.cards;
+    expect(field(moved[0]!.title)).toBe('hero.items.0.items.title');
+    expect(field(moved[1]!.title)).toBe('hero.items.1.items.title');
+  });
+
   it('keeps entries that stay in place as the same objects', () => {
     const { data, content } = reorder(['hero-1', 'text-2', 'text-1']);
     expect(content[0]).toBe(data.Page.content[0]);
