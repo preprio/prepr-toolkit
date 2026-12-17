@@ -179,6 +179,159 @@ function walk(
   return changed ? next : value;
 }
 
+// --- Moved entries ----------------------------------------------------------
+
+/**
+ * Where a list sits, seen from each item above it: the response path from
+ * that item's object down to the list (`['content']`). Keyed by item `_id`,
+ * the id an edit link names its item by.
+ */
+export type ListPaths = ReadonlyMap<string, readonly (string | number)[]>;
+
+const DIGITS = /^\d+$/;
+
+/**
+ * The link's field path with the index of an entry of the list at `listPath`
+ * set to `to`, or null when the path does not run through that list.
+ *
+ * Prepr joins the segments of a path with an `items` level and pads indices
+ * (`content.items.002.items.heading`); the toolkit's own entry links are
+ * compact (`content.2`). A path whose every other segment is `items` is read
+ * as Prepr's form, the rest as compact, and the form and padding are kept.
+ *
+ * The path must have the list's shape, names and indices in the same places,
+ * followed by an entry index. Names are not compared, as under a GraphQL
+ * alias the response key differs from the API field name the link uses; nor
+ * are the indices, which follow the editor's count and can differ from the
+ * response's when the editor holds entries the page does not render.
+ */
+function movedField(
+  field: string,
+  listPath: readonly (string | number)[],
+  to: number,
+): string | null {
+  const all = field.split('.');
+  const prepr =
+    all.length > 1 &&
+    all.length % 2 === 1 &&
+    all.every((segment, i) => i % 2 === 0 || segment === 'items');
+  const segments = prepr ? all.filter((_, i) => i % 2 === 0) : all;
+  if (segments.length <= listPath.length) return null;
+  for (let i = 0; i < listPath.length; i++) {
+    if (DIGITS.test(String(listPath[i])) !== DIGITS.test(segments[i]!)) {
+      return null;
+    }
+  }
+  const at = listPath.length;
+  const index = segments[at]!;
+  if (!DIGITS.test(index)) return null;
+  const next = String(to).padStart(index.length, '0');
+  if (next === index) return null;
+  segments[at] = next;
+  return segments.join(prepr ? '.items.' : '.');
+}
+
+/** Rewrites one hidden link for an entry at index `to`, or returns ''. */
+function moveLink(encoded: string, listPaths: ListPaths, to: number): string {
+  let payload: { href?: unknown; origin?: unknown } | undefined;
+  try {
+    payload = vercelStegaDecode(encoded) as typeof payload;
+  } catch {
+    return '';
+  }
+  if (typeof payload?.href !== 'string') return '';
+  let url: URL;
+  try {
+    url = new URL(payload.href);
+  } catch {
+    return '';
+  }
+  // Only a link naming a path from an item above the list can run through
+  // the entry; a linked item inside it names paths from itself.
+  const itemId = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+  const listPath = listPaths.get(itemId);
+  const field = url.searchParams.get('field');
+  if (!listPath || !field) return '';
+  const moved = movedField(field, listPath, to);
+  if (moved === null) return '';
+  url.searchParams.set('field', moved);
+  return encodeLink({ ...payload, href: url.toString() });
+}
+
+/**
+ * `value` with `rewrite` applied to every string, sharing what is unchanged
+ * and allocating only along a changed path. Objects whose `_id` is in `stop`
+ * are left whole.
+ */
+function mapStrings(
+  value: unknown,
+  rewrite: (text: string) => string,
+  stop: ListPaths,
+): unknown {
+  if (typeof value === 'string') return rewrite(value);
+  if (Array.isArray(value)) {
+    let next: unknown[] | null = null;
+    for (let i = 0; i < value.length; i++) {
+      const out = mapStrings(value[i], rewrite, stop);
+      if (out !== value[i]) (next ??= value.slice())[i] = out;
+    }
+    return next ?? value;
+  }
+  if (!isObject(value)) return value;
+  if (typeof value._id === 'string' && stop.has(value._id)) return value;
+  let next: Record<string, unknown> | null = null;
+  for (const key of Object.keys(value)) {
+    const out = mapStrings(value[key], rewrite, stop);
+    if (out !== value[key]) (next ??= { ...value })[key] = out;
+  }
+  return next ?? value;
+}
+
+/**
+ * Points the edit links inside the list entry at index `to` at that index.
+ * Links name a field by its path from an item (`content.2.heading`), so
+ * after an unsaved reorder every text in a moved entry, nested lists
+ * included, would otherwise still send the editor to the slot the entry was
+ * saved in: the editor scrolls there and focuses whatever sits in it now.
+ *
+ * `to` is the entry's index in the editor's order, and `listPaths` the path
+ * to the list from each item above it. The index is read from each link
+ * rather than tracked, so it holds however the entry was copied or rebuilt.
+ * Costs one pass over the entry's text, like `annotateEditLinks`; decoding
+ * and encoding a link happen once per link.
+ * Links of a linked item inside the entry name paths from that item and stay
+ * as they are, and so does another occurrence of an item above the list (a
+ * reference back to the page), whose links name paths from that occurrence.
+ * Returns `entry` itself when no link changed.
+ */
+export function moveEditLinks<T>(
+  entry: T,
+  listPaths: ListPaths,
+  to: number,
+): T {
+  if (!listPaths.size) return entry;
+  let scope: string | undefined;
+  return mapStrings(
+    entry,
+    (text) => {
+      const { cleaned, encoded } = vercelStegaSplit(text);
+      if (!encoded) return text;
+      scope ??= [...listPaths]
+        .map(([id, path]) => `${id}=${path.join('.')}`)
+        .join('\n');
+      const key = `move\n${scope}\n${to}\n${encoded}`;
+      let moved = rewritten.get(key);
+      if (moved === undefined) {
+        moved = moveLink(encoded, listPaths, to);
+        if (rewritten.size >= MAX_REWRITTEN) rewritten.clear();
+        rewritten.set(key, moved);
+      }
+      return moved ? cleaned + moved : text;
+    },
+    listPaths,
+  ) as T;
+}
+
 /**
  * Adds the list entry each piece of text belongs to (a dynamic content
  * entry, a repeated component) to its hidden edit link, so the visual editor
