@@ -121,6 +121,34 @@ describe('tagEncodedElement', () => {
     expect(el.hasAttribute('data-prepr-field')).toBe(false);
   });
 
+  it.each(['true', 'TRUE', 'false', ' True '])(
+    'ignores a boolean data-prepr-edit-target value (%j), as React renders a bare attribute',
+    (value) => {
+      const el = document.createElement('div');
+      el.setAttribute('data-prepr-edit-target', value);
+      document.body.appendChild(el);
+      tagEncodedElement(el, {
+        href: `${ORIGIN}/content/edit/item-1`,
+        origin: ORIGIN,
+      });
+
+      expect(el.hasAttribute('data-prepr-field')).toBe(false);
+      expect(el.getAttribute('data-prepr-id')).toBe('item-1');
+    },
+  );
+
+  it('still takes a field hint that merely contains "true"', () => {
+    const el = document.createElement('div');
+    el.setAttribute('data-prepr-edit-target', 'trueStory');
+    document.body.appendChild(el);
+    tagEncodedElement(el, {
+      href: `${ORIGIN}/content/edit/item-1`,
+      origin: ORIGIN,
+    });
+
+    expect(el.getAttribute('data-prepr-field')).toBe('trueStory');
+  });
+
   it('takes the entry id from an annotated edit link', () => {
     const el = tag(`${HREF}&entry=text-1`);
 
